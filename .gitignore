@@ -88,3 +88,12 @@ app.*.map.json
 # API Keys
 **/api_keys.dart
 **/secrets.dart
+
+# Local-only artifacts (never commit)
+.env.app
+.agent-shots/
+supabase/.temp/
+.vscode/
+* [0-9].xcconfig
+* [0-9].sh
+.flutter-plugins-dependencies *

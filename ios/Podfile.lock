@@ -198,20 +198,20 @@ PODS:
   - PromisesObjC (2.4.0)
   - PromisesSwift (2.4.0):
     - PromisesObjC (= 2.4.0)
-  - purchases_flutter (9.15.0):
+  - purchases_flutter (10.13.1):
     - Flutter
-    - PurchasesHybridCommon (= 17.52.0)
-  - purchases_ui_flutter (9.15.0):
+    - PurchasesHybridCommon (= 19.2.0)
+  - purchases_ui_flutter (10.13.1):
     - Flutter
-    - PurchasesHybridCommonUI (= 17.52.0)
-  - PurchasesHybridCommon (17.52.0):
-    - RevenueCat (= 5.65.0)
-  - PurchasesHybridCommonUI (17.52.0):
-    - PurchasesHybridCommon (= 17.52.0)
-    - RevenueCatUI (= 5.65.0)
-  - RevenueCat (5.65.0)
-  - RevenueCatUI (5.65.0):
-    - RevenueCat (= 5.65.0)
+    - PurchasesHybridCommonUI (= 19.2.0)
+  - PurchasesHybridCommon (19.2.0):
+    - RevenueCat (= 5.90.1)
+  - PurchasesHybridCommonUI (19.2.0):
+    - PurchasesHybridCommon (= 19.2.0)
+    - RevenueCatUI (= 5.90.1)
+  - RevenueCat (5.90.1)
+  - RevenueCatUI (5.90.1):
+    - RevenueCat (= 5.90.1)
   - sensors_plus (0.0.1):
     - Flutter
   - share_plus (0.0.1):
@@ -369,12 +369,12 @@ SPEC CHECKSUMS:
   permission_handler_apple: 4ed2196e43d0651e8ff7ca3483a069d469701f2d
   PromisesObjC: f5707f49cb48b9636751c5b2e7d227e43fba9f47
   PromisesSwift: 9d77319bbe72ebf6d872900551f7eeba9bce2851
-  purchases_flutter: 8ae56b2b63822cfa4c2c2db1a1508c4123dd9905
-  purchases_ui_flutter: 687e57814bf37811cfeaf7bc106ff08a03820449
-  PurchasesHybridCommon: 27cca251e01998c53a6b31bf53baf09f84926609
-  PurchasesHybridCommonUI: fb64dd31451c45a11aa9ac0cd40aac8c0a88b2d0
-  RevenueCat: 9a37739bdf42af84dd87e023db340de7e0f9d874
-  RevenueCatUI: 1a503c1713ab8f598a0eb55e9954de7e3616aa5b
+  purchases_flutter: e6d8940221d596f33a25f789a76b63d0ec8c0dd3
+  purchases_ui_flutter: 0b9dcb36713d7f938950cf6e4f6f92608eee78b1
+  PurchasesHybridCommon: d3ac1e960252e66c535d5bde6ac6dc7c9716d7eb
+  PurchasesHybridCommonUI: 10771869c8f36f7963a4538ad97dcecec2e1a0d4
+  RevenueCat: fafa0b7c0c2f6b04333f4a2c81624723c672f38e
+  RevenueCatUI: 815e33694c4035d12d942653b64c73b4bbad1c85
   sensors_plus: 6a11ed0c2e1d0bd0b20b4029d3bad27d96e0c65b
   share_plus: 50da8cb520a8f0f65671c6c6a99b3617ed10a58a
   shared_preferences_foundation: 7036424c3d8ec98dfe75ff1667cb0cd531ec82bb
