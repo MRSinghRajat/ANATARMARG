@@ -1,6 +1,9 @@
 import '../../../../core/services/supabase_service.dart';
 import '../../../../core/config/supabase_config.dart';
 import '../models/granthalaya_models.dart';
+import '../models/book_model.dart';
+import '../models/chapter_model.dart';
+import '../../../../features/content/data/models/verse_model.dart';
 
 class SupabaseGranthalayaDataSource {
   final SupabaseService _supabase = SupabaseService();
@@ -285,7 +288,8 @@ class SupabaseGranthalayaDataSource {
     }
   }
 
-  /// Fetch all sacred stories, optionally filtered by deity
+  /// Fetch all sacred stories, optionally filtered by deity.
+  /// Uses story_pages table for pages when present; falls back to sacred_stories.pages (JSONB) for legacy.
   Future<List<SacredStoryModel>> getSacredStories({String? deitySlug}) async {
     if (!_supabase.isInitialized) return [];
     try {
@@ -298,10 +302,45 @@ class SupabaseGranthalayaDataSource {
       }
       final response = await query.order('order_index', ascending: true);
       final list = _toList(response);
+      if (list.isEmpty) return [];
+
+      final storyIds = list
+          .map((r) => (r as Map<String, dynamic>)['id']?.toString())
+          .where((id) => id != null && id.isNotEmpty)
+          .cast<String>()
+          .toList();
+
+      final Map<String, List<SacredStoryPage>> pagesByStoryId = {};
+      if (storyIds.isNotEmpty) {
+        try {
+          final pagesResponse = await _supabase.client!
+              .from('story_pages')
+              .select()
+              .inFilter('story_id', storyIds)
+              .order('page_number', ascending: true);
+          final pagesList = _toList(pagesResponse);
+          for (final row in pagesList) {
+            final map = row as Map<String, dynamic>;
+            final storyId = map['story_id']?.toString();
+            if (storyId == null) continue;
+            pagesByStoryId.putIfAbsent(storyId, () => []).add(SacredStoryPage.fromJson(map));
+          }
+        } catch (_) {
+          // story_pages table may not exist yet; fall back to legacy pages in sacred_stories
+        }
+      }
+
       final results = <SacredStoryModel>[];
       for (int i = 0; i < list.length; i++) {
         try {
-          results.add(SacredStoryModel.fromJson(list[i] as Map<String, dynamic>));
+          final row = list[i] as Map<String, dynamic>;
+          final id = row['id']?.toString();
+          final pages = id != null ? pagesByStoryId[id] : null;
+          final story = SacredStoryModel.fromJson(row, pages: pages);
+          if (story.isPremium) {
+            print('[SacredStories] "${story.title}" has is_premium=true in DB');
+          }
+          results.add(story);
         } catch (e) {
           print('[SacredStories] Parse error at row $i: $e');
         }
@@ -347,6 +386,136 @@ class SupabaseGranthalayaDataSource {
       return _toList(response).cast<Map<String, dynamic>>();
     } catch (e) {
       print('Error fetching books by deity: $e');
+      return [];
+    }
+  }
+
+  /// Fetch sacred texts that have audio (audio_url is not null/empty)
+  Future<List<SacredTextModel>> getSacredTextsWithAudio() async {
+    if (!_supabase.isInitialized) return [];
+    try {
+      final response = await _supabase.client!
+          .from('sacred_texts')
+          .select()
+          .eq('is_active', true)
+          .not('audio_url', 'is', null)
+          .order('order_index', ascending: true);
+      final list = _toList(response);
+      return list
+          .map((j) => SacredTextModel.fromJson(j as Map<String, dynamic>))
+          .toList();
+    } catch (e) {
+      print('Error fetching sacred texts with audio: $e');
+      return [];
+    }
+  }
+
+  /// Fetch books that have book-level or chapter-level audio.
+  Future<List<BookModel>> getBooksWithAudio() async {
+    if (!_supabase.isInitialized) return [];
+    try {
+      final client = _supabase.client!;
+      final fromBooks = await client
+          .from(SupabaseConfig.booksTable)
+          .select()
+          .not('audio_url', 'is', null)
+          .order('name', ascending: true);
+      final bookRows = _toList(fromBooks);
+      final byId = <String, BookModel>{};
+      for (final raw in bookRows) {
+        final json = raw as Map<String, dynamic>;
+        final book = BookModel.fromJson(json);
+        byId[book.id] = book;
+      }
+
+      final chapterRows = await client
+          .from(SupabaseConfig.chaptersTable)
+          .select('book_id')
+          .not('audio_url', 'is', null);
+      final chapterBookIds = _toList(chapterRows)
+          .map((raw) => (raw as Map<String, dynamic>)['book_id']?.toString())
+          .whereType<String>()
+          .toSet();
+      final missing = chapterBookIds.where((id) => !byId.containsKey(id)).toList();
+      if (missing.isNotEmpty) {
+        final extra = await client
+            .from(SupabaseConfig.booksTable)
+            .select()
+            .inFilter('id', missing);
+        for (final raw in _toList(extra)) {
+          final book = BookModel.fromJson(raw as Map<String, dynamic>);
+          byId[book.id] = book;
+        }
+      }
+
+      final books = byId.values.toList()
+        ..sort((a, b) => a.name.compareTo(b.name));
+      return books;
+    } catch (e) {
+      print('Error fetching books with audio: $e');
+      return [];
+    }
+  }
+
+  /// Fetch sacred stories that have audio_url set on the story itself.
+  Future<List<SacredStoryModel>> getStoriesWithAudio() async {
+    if (!_supabase.isInitialized) return [];
+    try {
+      final response = await _supabase.client!
+          .from('sacred_stories')
+          .select()
+          .eq('is_active', true)
+          .not('audio_url', 'is', null)
+          .order('order_index', ascending: true);
+      final list = _toList(response);
+      if (list.isEmpty) return [];
+
+      return list.map((raw) {
+        final row = raw as Map<String, dynamic>;
+        return SacredStoryModel.fromJson(row);
+      }).toList();
+    } catch (e) {
+      print('Error fetching stories with audio: $e');
+      return [];
+    }
+  }
+
+  /// Fetch chapters with audio for a book
+  Future<List<ChapterModel>> getChaptersWithAudio(String bookId) async {
+    if (!_supabase.isInitialized) return [];
+    try {
+      final response = await _supabase.client!
+          .from(SupabaseConfig.chaptersTable)
+          .select()
+          .eq('book_id', bookId)
+          .not('audio_url', 'is', null)
+          .order('order_index', ascending: true);
+      final list = _toList(response);
+      return list
+          .map((j) => ChapterModel.fromJson(j as Map<String, dynamic>))
+          .toList();
+    } catch (e) {
+      print('Error fetching chapters with audio: $e');
+      return [];
+    }
+  }
+
+  /// Fetch verses with audio for a chapter
+  Future<List<VerseContent>> getVersesWithAudio(String chapterId) async {
+    if (!_supabase.isInitialized) return [];
+    try {
+      final response = await _supabase.client!
+          .from(SupabaseConfig.versesTable)
+          .select()
+          .eq('chapter', chapterId)
+          .not('audio_url', 'is', null)
+          .order('verseNumber', ascending: true);
+      final list = _toList(response);
+      return list
+          .map((j) => VerseContent.fromJson(j as Map<String, dynamic>))
+          .toList();
+    } catch (e) {
+      print('Error fetching verses with audio: $e');
       return [];
     }
   }

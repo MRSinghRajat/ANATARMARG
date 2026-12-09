@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Antar Marg — Privacy Policy</title>
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; line-height: 1.55; max-width: 42rem; margin: 2rem auto; padding: 0 1.25rem; color: #1a1a1a; }
+    h1 { font-size: 1.5rem; margin-bottom: 0.25rem; }
+    .meta { color: #666; font-size: 0.9rem; margin-bottom: 2rem; }
+    h2 { font-size: 1.05rem; margin: 1.5rem 0 0.5rem; }
+    p, li { margin: 0 0 0.75rem; }
+    .draft { background: #fff6e5; border: 1px solid #e6c98a; padding: 0.75rem 1rem; border-radius: 8px; font-size: 0.9rem; }
+  </style>
+</head>
+<body>
+  <h1>Privacy Policy</h1>
+  <p class="meta">Antar Marg · Last updated: August 30, 2026</p>
+  <p class="draft"><strong>Draft for review.</strong> This is not legal advice. Have a lawyer (or at least a careful human read) before hosting this at a public URL or submitting to App Store Connect.</p>
+
+  <h2>1. Who we are</h2>
+  <p>This policy describes how Antar Marg (“the App”) collects and uses information. The App is a Hindu/Vedic daily-practice, library, and sanctuary experience for iOS.</p>
+
+  <h2>2. What we collect</h2>
+  <ul>
+    <li><strong>Account.</strong> If you sign in with Google or Sign in with Apple, we receive the identifier and the name/email those providers share with us. We store the account in Supabase Auth.</li>
+    <li><strong>Practice and progress.</strong> Daily tasks, habits, streaks, reading progress, bookmarks, notes, journey progress, and sanctuary customizations are stored in Supabase (and cached on-device) so they persist across sessions.</li>
+    <li><strong>Purchases.</strong> Subscription status and transaction identifiers are processed by Apple and RevenueCat. We do not receive your full payment card number.</li>
+    <li><strong>Push token.</strong> If you allow notifications, we store a device push token (Firebase Cloud Messaging / APNs) so we can send the reminders you opted into.</li>
+    <li><strong>Diagnostics.</strong> Crash reports via Firebase Crashlytics (release builds) and funnel events via Firebase Analytics: onboarding complete, paywall viewed, purchase completed, tab viewed. Events use your Supabase user id only — not your email or name.</li>
+    <li><strong>On-device preferences.</strong> Language, sound, and notification toggles stay on the device.</li>
+  </ul>
+  <p>We do <strong>not</strong> operate a live AI chatbot. Verse “AI commentary” is pre-written text stored in our database, not a live model call from your device.</p>
+
+  <h2>3. Why we use it</h2>
+  <p>To run the App (auth, sync, purchases), send notifications you enable, fix crashes, understand which screens people reach (in aggregate), and comply with law. We do not sell personal information to data brokers or advertisers.</p>
+
+  <h2>4. Who we share it with (processors)</h2>
+  <ul>
+    <li>Supabase — authentication, database, storage</li>
+    <li>Firebase (Google) — push, Crashlytics, Analytics</li>
+    <li>RevenueCat — subscription entitlements</li>
+    <li>Apple / Google — sign-in and App Store billing</li>
+  </ul>
+  <p>These providers process data on our behalf under their own terms. We may disclose information if required by law or to protect safety.</p>
+
+  <h2>5. Retention and deletion</h2>
+  <p>We keep account and progress data while your account exists. You can sign out anytime; signing out clears this device’s cached user data. To delete an account, contact the support email on the App Store listing. Some records may be retained where the law requires it (e.g. purchase receipts).</p>
+
+  <h2>6. Your choices</h2>
+  <p>You can refuse sign-in (limited local use), disable notifications, and manage subscriptions in iOS Settings. Depending on your region you may have rights to access, correct, or delete personal data — contact us to exercise them.</p>
+
+  <h2>7. Children</h2>
+  <p>The App is not directed at children under 13 (or the minimum digital age in your region). We do not knowingly collect their personal information.</p>
+
+  <h2>8. International transfers</h2>
+  <p>Supabase, Firebase, and RevenueCat may process data in the United States or other countries where they operate.</p>
+
+  <h2>9. Changes</h2>
+  <p>We will update the “Last updated” date when this policy changes. Material changes may also be noted in an App Store release.</p>
+
+  <h2>10. Contact</h2>
+  <p>Use the support contact on the App Store listing or the email published on antarmarg.app.</p>
+</body>
+</html>

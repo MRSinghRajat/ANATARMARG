@@ -1,27 +1,36 @@
 import 'dart:async';
 import 'dart:math';
 import 'dart:ui' as ui;
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:webview_flutter/webview_flutter.dart';
+import '../../../../core/theme/app_colors.dart';
 import '../../../../shared/services/coin_service.dart';
+import '../../../../shared/services/premium_service.dart';
+import '../../../../core/utils/profile_pro_upgrade_nav.dart';
 import '../../../sanctuary/data/models/sanctuary_customization_model.dart';
 import '../../../sanctuary/data/services/sanctuary_customization_service.dart';
 import '../../../sanctuary/presentation/widgets/customizable_om_sanctuary.dart';
 import '../../../sanctuary/presentation/widgets/sanctuary_shop_sheet.dart';
-
+import '../../data/services/asset_server.dart';
+import '../../../navigation/presentation/providers/main_navigation_intent_provider.dart';
+import '../../../../core/services/day_night_service.dart';
+import '../../../../core/utils/sound_manager.dart';
 /// Redesigned Aangan Screen with Customizable Om Sanctuary
 /// Features:
 /// - Top 40%: Customizable Om Sanctuary with live preview
 /// - Bottom 60%: Draggable shop UI for purchasing customizations
 /// - One-way sync to Ashram screen
 class AanganScreen extends ConsumerStatefulWidget {
-  final VoidCallback? onBeginTap;
+  /// When true, this tab is visible; used to refetch notifications when user returns to Aangan.
+  final bool isActive;
 
   const AanganScreen({
     super.key,
-    this.onBeginTap,
+    this.isActive = true,
   });
 
   @override
@@ -29,7 +38,9 @@ class AanganScreen extends ConsumerStatefulWidget {
 }
 
 class _AanganScreenState extends ConsumerState<AanganScreen>
-    with TickerProviderStateMixin {
+    with TickerProviderStateMixin, WidgetsBindingObserver {
+  ProviderSubscription<int?>? _aanganPendingTabSubscription;
+
   final CoinService _coinService = CoinService();
   final SanctuaryCustomizationService _customizationService =
       SanctuaryCustomizationService();
@@ -46,6 +57,36 @@ class _AanganScreenState extends ConsumerState<AanganScreen>
   // Loading state
   bool _customizationLoaded = false;
 
+  // Aatma (sanctuary) vs Mandir: 0 = Aatma, 1 = Mandir
+  int _aanganTabIndex = 0;
+  /// Mandir tab: [MandirItems.mandirView] ids → same WebView; JS swaps temple / Shiv Ling / per-deity murti.
+  String _mandirViewId = MandirItems.idSacredTemple;
+
+  // Loopback HTTP server + WebView: GLTFLoader needs http XHR; file:// is blocked on WKWebView.
+  final AssetServer _assetServer = AssetServer();
+  WebViewController? _mandirWebViewController;
+  bool _mandirServerStarted = false;
+
+  /// Night at user location => stars + dark sky; day => normal sky, no stars.
+  bool? _isNight;
+
+  // Sheet minimized state (no controller to avoid "already attached" when rebuilt)
+  bool _isAatmaSheetMinimized = true;
+  bool _isMandirSheetMinimized = true;
+
+  // Pro: Mandir 3D available; non-Pro: show blurred lock (no WebView = no animation runs)
+  bool _isPremium = false;
+  StreamSubscription<bool>? _premiumSubscription;
+
+  static const double _sheetMinSize = 0.065;
+  static const double _sheetMidSize = 0.45;
+
+  /// Profile mute + volume → Mandir WebView Aarti [HTMLAudioElement].
+  late final Listenable _mandirSoundPrefsListenable = Listenable.merge([
+    SoundManager().backgroundSoundEnabled,
+    SoundManager().backgroundVolume,
+  ]);
+
   SanctuaryCustomization get _displayCustomization =>
       _previewCustomization ??
       _appliedCustomization ??
@@ -54,43 +95,150 @@ class _AanganScreenState extends ConsumerState<AanganScreen>
   @override
   void initState() {
     super.initState();
-    _initializeServices();
+    WidgetsBinding.instance.addObserver(this);
+    _customizationLoaded = true;
+    PremiumService.instance.isPremium.then((v) {
+      if (mounted) setState(() => _isPremium = v);
+    });
+    _premiumSubscription = PremiumService.instance.premiumStatusStream.listen((v) {
+      if (mounted) setState(() => _isPremium = v);
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _initializeServices();
+      if (!mounted) return;
+      if (!MandirItems.isValidMandirViewId(_mandirViewId)) {
+        setState(() => _mandirViewId = MandirItems.idSacredTemple);
+      }
+    });
+    _mandirSoundPrefsListenable.addListener(_syncMandirWebViewBackgroundMusic);
+
+    _aanganPendingTabSubscription =
+        ref.listenManual<int?>(aanganPendingTabProvider, (previous, tab) {
+      if (tab == null) return;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        ref.read(aanganPendingTabProvider.notifier).state = null;
+        setState(() {
+          _aanganTabIndex = tab;
+          if (tab == 1) {
+            _isMandirSheetMinimized = false;
+            if (_isPremium) {
+              _ensureMandirServer();
+              Future.delayed(const Duration(milliseconds: 400), () {
+                if (!mounted) return;
+                _applyMandirStructureToWebView();
+                if (_mandirViewId == MandirItems.idSacredTemple) {
+                  _mandirWebViewController?.runJavaScript(
+                    "if(typeof mandirEntryZoom==='function')mandirEntryZoom();",
+                  );
+                }
+              });
+            }
+          }
+        });
+      });
+    });
+  }
+
+  void _syncMandirWebViewBackgroundMusic() {
+    final sm = SoundManager();
+    final on = sm.backgroundSoundEnabled.value;
+    final vol = sm.backgroundVolume.value;
+    _mandirWebViewController?.runJavaScript(
+      '(function(){'
+      "if(typeof setMandirBackgroundMusicEnabled==='function')setMandirBackgroundMusicEnabled(${on ? 'true' : 'false'});"
+      "if(typeof setMandirBackgroundMusicVolume==='function')setMandirBackgroundMusicVolume($vol);"
+      '})();',
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant AanganScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.isActive && !oldWidget.isActive && mounted) {
+      setState(() {
+        _isAatmaSheetMinimized = true;
+        _isMandirSheetMinimized = true;
+      });
+      _setMandirScenePaused(false);
+    } else if (!widget.isActive && oldWidget.isActive) {
+      _setMandirScenePaused(true);
+    }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _aanganPendingTabSubscription?.close();
+    _mandirSoundPrefsListenable.removeListener(_syncMandirWebViewBackgroundMusic);
     _customizationSubscription?.cancel();
+    _premiumSubscription?.cancel();
+    if (_mandirServerStarted && !kIsWeb) _assetServer.stop();
     super.dispose();
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    switch (state) {
+      case AppLifecycleState.inactive:
+      case AppLifecycleState.paused:
+      case AppLifecycleState.hidden:
+      case AppLifecycleState.detached:
+        _setMandirScenePaused(true);
+        break;
+      case AppLifecycleState.resumed:
+        _setMandirScenePaused(false);
+        break;
+    }
+  }
+
+  void _setMandirScenePaused(bool paused) {
+    final fn = paused ? 'pauseMandirScene' : 'resumeMandirScene';
+    _mandirWebViewController?.runJavaScript(
+      "if(typeof $fn==='function')$fn();",
+    );
+  }
+
+  void _minimizeAatmaSheet() {
+    if (mounted) setState(() => _isAatmaSheetMinimized = true);
+  }
+
+  void _expandAatmaSheet() {
+    if (mounted) setState(() => _isAatmaSheetMinimized = false);
+  }
+
+  void _minimizeMandirSheet() {
+    if (mounted) setState(() => _isMandirSheetMinimized = true);
+  }
+
+  void _expandMandirSheet() {
+    if (mounted) setState(() => _isMandirSheetMinimized = false);
+  }
+
   Future<void> _initializeServices() async {
-    await _coinService.initialize();
+    _coinService.initialize();
 
-    // Cancel any existing subscription
-    await _customizationSubscription?.cancel();
-
-    // Subscribe to customization changes BEFORE initializing
+    _customizationSubscription?.cancel();
     _customizationSubscription =
         _customizationService.customizationStream.listen((customization) {
       if (mounted) {
         setState(() {
           _appliedCustomization = customization;
           _customizationLoaded = true;
-          // Clear preview when a new customization is applied
           _previewCustomization = null;
           _isPreviewMode = false;
         });
       }
     });
 
-    // Wait for service to fully initialize (loads from Supabase)
     await _customizationService.ensureInitialized();
 
-    // Set initial customization immediately
+    final isNight = await DayNightService.instance.isNightTime();
     if (mounted) {
       setState(() {
         _appliedCustomization = _customizationService.currentCustomization;
         _customizationLoaded = true;
+        _isNight = isNight;
       });
     }
   }
@@ -117,214 +265,524 @@ class _AanganScreenState extends ConsumerState<AanganScreen>
     });
   }
 
+  void _onMandirAction(String jsCall) {
+    _mandirWebViewController?.runJavaScript(jsCall);
+  }
+
+  void _applyMandirStructureToWebView() {
+    final js = MandirItems.mandirStructureViewJsArg(_mandirViewId);
+    _mandirWebViewController?.runJavaScript(
+      "if(typeof setMandirStructureView==='function')setMandirStructureView('$js');",
+    );
+  }
+
+  void _onMandirViewFromShop(String id) {
+    setState(() => _mandirViewId = id);
+    _ensureMandirServer();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _applyMandirStructureToWebView();
+      if (id == MandirItems.idSacredTemple) {
+        Future.delayed(const Duration(milliseconds: 320), () {
+          if (!mounted || _mandirViewId != MandirItems.idSacredTemple) return;
+          _mandirWebViewController?.runJavaScript(
+            "if(typeof mandirEntryZoom==='function')mandirEntryZoom();",
+          );
+        });
+      }
+    });
+  }
+
+  void _ensureMandirServer() {
+    if (_mandirServerStarted || kIsWeb) return;
+    _mandirServerStarted = true;
+    _assetServer.start().then((_) async {
+      if (!mounted) return;
+      final port = _assetServer.port;
+      final controller = WebViewController();
+      controller.setJavaScriptMode(JavaScriptMode.unrestricted);
+      // Avoid setBackgroundColor to prevent UIColor pigeon channel error on iOS
+      controller.setNavigationDelegate(
+        NavigationDelegate(
+          onPageFinished: (_) async {
+            await _customizationService.ensureInitialized();
+            final ground = _customizationService.templeGroundType;
+            controller.runJavaScript("setFloor('${ground.name}',null)");
+            final lightId = _customizationService.mandirLightId;
+            final lightMatch = MandirItems.light.where((e) => e.id == lightId).toList();
+            if (lightMatch.isNotEmpty) {
+              controller.runJavaScript(lightMatch.first.jsCall);
+            } else {
+              controller.runJavaScript("mood('midday',null)");
+            }
+            final deityBg = _customizationService.mandirDeityBackground;
+            if (deityBg != null && deityBg.isNotEmpty && deityBg != 'none') {
+              controller.runJavaScript("setDeityBackground('$deityBg')");
+            }
+            final structureJs = MandirItems.mandirStructureViewJsArg(_mandirViewId);
+            controller.runJavaScript(
+              "if(typeof setMandirStructureView==='function')setMandirStructureView('$structureJs');",
+            );
+            _syncMandirWebViewBackgroundMusic();
+          },
+        ),
+      );
+      // 127.0.0.1 loopback only — avoids NSLocalNetworkUsageDescription while
+      // satisfying GLTFLoader (file:// XHR is blocked in WKWebView).
+      await controller.loadRequest(Uri.parse('http://127.0.0.1:$port/'));
+      if (mounted) {
+        setState(() {
+          _mandirWebViewController = controller;
+        });
+      }
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final screenHeight = MediaQuery.of(context).size.height;
-    final topHeight = screenHeight * 0.55; // 55% for sanctuary area — pushed down
+    final topHeight = screenHeight * 0.62;
 
     return Scaffold(
       backgroundColor: const Color(0xFF0B1623),
       body: SafeArea(
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            // Layer 0: Deep aurora / nebula background
-            const Positioned.fill(child: _AuroraBackground()),
+        child: _aanganTabIndex == 0
+            ? _buildAatmaLayout(topHeight)
+            : _buildMandirLayout(),
+      ),
+    );
+  }
 
-            // Layer 1: Animated sacred geometry grid
-            const Positioned.fill(child: _AnimatedGeometryOverlay()),
+  Widget _buildAatmaLayout(double topHeight) {
+    // Run animations when Aangan (Aatma) tab is active; pause when user switches to another main tab.
+    final animationsEnabled = widget.isActive;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Positioned.fill(
+            child: _AuroraBackground(isNight: _isNight ?? true, animate: animationsEnabled)),
+        if (_isNight != false) ...[
+          Positioned.fill(child: _AnimatedGeometryOverlay(animate: animationsEnabled)),
+          Positioned.fill(child: _ShiningStars(animate: animationsEnabled)),
+          Positioned.fill(child: _FallingStars(animate: animationsEnabled)),
+        ],
+        Positioned.fill(child: _AmbientParticles(animate: animationsEnabled)),
+        Positioned.fill(child: _FloatingLotusPetals(animate: animationsEnabled)),
 
-            // Layer 2: Floating ambient particles (golden dust)
-            const Positioned.fill(child: _AmbientParticles()),
-
-            // Layer 3: Floating lotus petals
-            const Positioned.fill(child: _FloatingLotusPetals()),
-
-            // Top Section: Om Sanctuary + Header
-            Positioned(
-              top: 0,
-              left: 0,
-              right: 0,
-              height: topHeight,
-              child: Column(
-                children: [
-                  const SizedBox(height: 12),
-
-                  // Header with stats
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 20),
-                    child: _buildHeader(),
-                  ),
-
-                  const SizedBox(height: 24),
-
-                  // Om Sanctuary with god rays + pulse + touch ripple
-                  Expanded(
-                    child: _TouchRippleLayer(
-                      child: Stack(
-                        alignment: Alignment.center,
-                        children: [
-                          // God rays behind the Om
-                          const _GodRays(),
-
-                          // Energy pulse waves
-                          const _EnergyPulseWaves(),
-
-                          // Om Sanctuary
-                          if (_customizationLoaded)
-                            CustomizableOmSanctuary(
-                              size: 280,
-                              customization: _displayCustomization,
-                            ),
-
-                          // Preview indicator
-                          if (_isPreviewMode)
-                            Positioned(
-                              top: 0,
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 12, vertical: 6),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFFFF9933)
-                                      .withValues(alpha: 0.9),
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    const Icon(Icons.visibility,
-                                        size: 14, color: Colors.white),
-                                    const SizedBox(width: 4),
-                                    Text(
-                                      'PREVIEW MODE',
-                                      style: GoogleFonts.tenorSans(
-                                        fontSize: 10,
-                                        fontWeight: FontWeight.w700,
-                                        color: Colors.white,
-                                        letterSpacing: 1,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ),
-
-                  const SizedBox(height: 6),
-
-                  // Tagline
-                  _buildTagline(),
-
-                  const SizedBox(height: 6),
-                ],
+        Positioned(
+          top: 0, left: 0, right: 0, height: topHeight,
+          child: Column(
+            children: [
+              const SizedBox(height: 12),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 24),
+                child: _buildAatmaMandirTabBar(),
               ),
-            ),
-
-            // Bottom Section: Customization Shop Sheet
-            Positioned.fill(
-              child: NotificationListener<DraggableScrollableNotification>(
-                onNotification: (notification) => false,
-                child: DraggableScrollableSheet(
-                  initialChildSize: 0.40,
-                  minChildSize: 0.12,
-                  maxChildSize: 0.95,
-                  snap: true,
-                  snapSizes: const [0.12, 0.40, 0.65, 0.95],
-                  builder: (context, scrollController) {
-                    return SanctuaryShopSheet(
-                      scrollController: scrollController,
-                      onPreviewChange: _onPreviewChange,
-                      onPreviewClear: _onPreviewClear,
-                      onApplied: _onApplied,
-                    );
-                  },
+              const SizedBox(height: 16),
+              Expanded(
+                child: _TouchRippleLayer(
+                  onTap: _minimizeAatmaSheet,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      // Fill entire area so tap/ripple never shifts layout; content centered
+                      Positioned.fill(
+                        child: Stack(
+                          alignment: Alignment.center,
+                          children: [
+                            _GodRays(animate: animationsEnabled),
+                            _EnergyPulseWaves(animate: animationsEnabled),
+                            if (_customizationLoaded)
+                              CustomizableOmSanctuary(
+                                size: 280,
+                                customization: _displayCustomization,
+                                animate: animationsEnabled,
+                              ),
+                          ],
+                        ),
+                      ),
+                      if (_isPreviewMode)
+                        Positioned(
+                          top: 0,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 6),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFFF9933)
+                                  .withValues(alpha: 0.9),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.visibility,
+                                    size: 14, color: Colors.white),
+                                const SizedBox(width: 4),
+                                Text(
+                                  'PREVIEW MODE',
+                                  style: GoogleFonts.tenorSans(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w700,
+                                    color: Colors.white,
+                                    letterSpacing: 1,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
               ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildHeader() {
-    return StreamBuilder<int>(
-      stream: _coinService.coinStream,
-      initialData: _coinService.currentBalance,
-      builder: (context, coinSnapshot) {
-        final coins = coinSnapshot.data ?? 0;
-
-        return Row(
-          mainAxisAlignment: MainAxisAlignment.end,
-          children: [
-            // Only diamond balance
-            _buildStatBubble('$coins', '💎'),
-          ],
-        );
-      },
-    );
-  }
-
-  Widget _buildStatBubble(String value, String icon) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: BoxDecoration(
-        color: const Color(0xFF1A2837).withOpacity(0.6),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(
-          color: const Color(0xFFD4AF37).withOpacity(0.15),
-        ),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(icon, style: const TextStyle(fontSize: 14)),
-          const SizedBox(width: 5),
-          Text(
-            value,
-            style: GoogleFonts.tenorSans(
-              fontSize: 12,
-              fontWeight: FontWeight.w500,
-              letterSpacing: 0.5,
-              color: const Color(0xFFF4E4B6),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildTagline() {
-    return Column(
-      children: [
-        Text(
-          'YOUR SANCTUARY',
-          style: GoogleFonts.tenorSans(
-            fontSize: 11,
-            letterSpacing: 3,
-            color: const Color(0xFFF4E4B6).withOpacity(0.5),
-            fontWeight: FontWeight.w400,
+            ],
           ),
         ),
-        const SizedBox(height: 6),
-        ShaderMask(
-          shaderCallback: (bounds) => const LinearGradient(
-            colors: [Color(0xFFF4E4B6), Color(0xFFD4AF37)],
-          ).createShader(bounds),
-          child: Text(
-            'Make it uniquely yours',
-            style: GoogleFonts.cormorantGaramond(
-              fontSize: 18,
-              fontWeight: FontWeight.w500,
-              color: Colors.white,
-              letterSpacing: 1,
+
+        // Aatma shop sheet
+        Positioned.fill(
+          child: NotificationListener<DraggableScrollableNotification>(
+            onNotification: (notification) {
+              if (mounted) {
+                final isMin = notification.extent <= _sheetMinSize + 0.02;
+                if (isMin != _isAatmaSheetMinimized) {
+                  setState(() => _isAatmaSheetMinimized = isMin);
+                }
+              }
+              return false;
+            },
+            child: DraggableScrollableSheet(
+              key: const ValueKey('aatma_sheet'),
+              initialChildSize: _isAatmaSheetMinimized ? _sheetMinSize : _sheetMidSize,
+              minChildSize: _sheetMinSize,
+              maxChildSize: 0.95,
+              snap: true,
+              snapSizes: const [0.065, 0.12, 0.45, 0.65, 0.95],
+              builder: (context, scrollController) {
+                return SanctuaryShopSheet(
+                  scrollController: scrollController,
+                  isMinimized: _isAatmaSheetMinimized,
+                  aanganTab: AanganTab.aatma,
+                  onMinimizeTap: _minimizeAatmaSheet,
+                  onExpandTap: _expandAatmaSheet,
+                  onPreviewChange: _onPreviewChange,
+                  onPreviewClear: _onPreviewClear,
+                  onApplied: _onApplied,
+                );
+              },
             ),
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildMandirLayout() {
+    // Non-Pro: show blurred lock only — no WebView, so no 3D/animation code runs
+    if (!_isPremium) {
+      return _buildMandirProLockedLayout();
+    }
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        // 3D WebView: temple / Shiv Ling / deity murti planes — setMandirStructureView in aangan_3d.html.
+        Positioned.fill(
+          child: _mandirWebViewController != null
+              ? WebViewWidget(controller: _mandirWebViewController!)
+              : ColoredBox(
+                  color: const Color(0xFF0B1623),
+                  child: Center(
+                    child: Text(
+                      'Loading Mandir...',
+                      style: GoogleFonts.tenorSans(
+                        fontSize: 13,
+                        color: Colors.white38,
+                      ),
+                    ),
+                  ),
+                ),
+        ),
+
+        // Tab bar floating on top
+        Positioned(
+          top: 12, left: 24, right: 24,
+          child: _buildAatmaMandirTabBar(),
+        ),
+
+        // Tap on 3D area minimizes options sheet (translucent so WebView also receives events)
+        Positioned.fill(
+          child: _MandirTapToMinimizeOverlay(onMinimize: _minimizeMandirSheet),
+        ),
+
+        // Mandir shop sheet
+        Positioned.fill(
+          child: NotificationListener<DraggableScrollableNotification>(
+            onNotification: (notification) {
+              if (mounted) {
+                final isMin = notification.extent <= _sheetMinSize + 0.02;
+                if (isMin != _isMandirSheetMinimized) {
+                  setState(() => _isMandirSheetMinimized = isMin);
+                }
+              }
+              return false;
+            },
+            child: DraggableScrollableSheet(
+              key: const ValueKey('mandir_sheet'),
+              initialChildSize: _isMandirSheetMinimized ? _sheetMinSize : _sheetMidSize,
+              minChildSize: _sheetMinSize,
+              maxChildSize: 0.95,
+              snap: true,
+              snapSizes: const [0.065, 0.12, 0.45, 0.65, 0.95],
+              builder: (context, scrollController) {
+                return SanctuaryShopSheet(
+                  scrollController: scrollController,
+                  isMinimized: _isMandirSheetMinimized,
+                  aanganTab: AanganTab.mandir,
+                  onMinimizeTap: _minimizeMandirSheet,
+                  onExpandTap: _expandMandirSheet,
+                  onMandirAction: _onMandirAction,
+                  onGroundTypeChange: (_) {},
+                  mandirViewSelectionId: _mandirViewId,
+                  onMandirViewSelected: _onMandirViewFromShop,
+                );
+              },
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// Minimal placeholder (no full Pro gate page). Banner + dialog come from Mandir tab tap.
+  Widget _buildMandirProLockedLayout() {
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Positioned.fill(
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  AppColors.ashramBackgroundDark,
+                  const Color(0xFF152535),
+                  AppColors.ashramBackgroundDark,
+                ],
+              ),
+            ),
+          ),
+        ),
+        Positioned(
+          left: 0,
+          right: 0,
+          top: 120,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 40),
+            child: Column(
+              children: [
+                Icon(
+                  Icons.temple_hindu_rounded,
+                  size: 56,
+                  color: Colors.white.withValues(alpha: 0.2),
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  '3D Mandir',
+                  textAlign: TextAlign.center,
+                  style: GoogleFonts.cormorantGaramond(
+                    fontSize: 22,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.white.withValues(alpha: 0.45),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Available with Pro — open Profile to upgrade.',
+                  textAlign: TextAlign.center,
+                  style: GoogleFonts.poppins(
+                    fontSize: 12,
+                    height: 1.35,
+                    color: Colors.white.withValues(alpha: 0.35),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        Positioned(
+          top: 12,
+          left: 24,
+          right: 24,
+          child: _buildAatmaMandirTabBar(),
+        ),
+      ],
+    );
+  }
+
+  /// Tab bar: Aatma | Mandir
+  Widget _buildAatmaMandirTabBar() {
+    return Center(
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
+        decoration: BoxDecoration(
+          color: Colors.black.withValues(alpha: 0.25),
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _TabBarTab(
+              label: 'AATMA',
+              isActive: _aanganTabIndex == 0,
+              onTap: () => setState(() => _aanganTabIndex = 0),
+            ),
+            const SizedBox(width: 2),
+            _TabBarTab(
+              label: 'MANDIR',
+              isActive: _aanganTabIndex == 1,
+              isLocked: !_isPremium,
+              onTap: () {
+                if (!_isPremium) {
+                  setState(() => _aanganTabIndex = 1);
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (!mounted) return;
+                    navigateToProfileForProUpgrade(
+                      context,
+                      message:
+                          'The immersive 3D Mandir, aarti, and décor options are included with Pro. Open Profile to view plans.',
+                    );
+                  });
+                  return;
+                }
+                _ensureMandirServer();
+                setState(() => _aanganTabIndex = 1);
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  Future.delayed(const Duration(milliseconds: 400), () {
+                    if (!mounted) return;
+                    _applyMandirStructureToWebView();
+                    if (_mandirViewId == MandirItems.idSacredTemple) {
+                      _mandirWebViewController?.runJavaScript(
+                        "if(typeof mandirEntryZoom==='function')mandirEntryZoom();",
+                      );
+                    }
+                  });
+                });
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Overlay that minimizes Mandir sheet on tap only; translucent so WebView still receives drags.
+class _MandirTapToMinimizeOverlay extends StatefulWidget {
+  final VoidCallback onMinimize;
+
+  const _MandirTapToMinimizeOverlay({required this.onMinimize});
+
+  @override
+  State<_MandirTapToMinimizeOverlay> createState() =>
+      _MandirTapToMinimizeOverlayState();
+}
+
+class _MandirTapToMinimizeOverlayState extends State<_MandirTapToMinimizeOverlay> {
+  Offset? _downPosition;
+  DateTime? _downTime;
+
+  @override
+  Widget build(BuildContext context) {
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: (e) {
+        _downPosition = e.localPosition;
+        _downTime = DateTime.now();
+      },
+      onPointerUp: (e) {
+        if (_downPosition == null || _downTime == null) return;
+        final dist = (e.localPosition - _downPosition!).distance;
+        final elapsed = DateTime.now().difference(_downTime!).inMilliseconds;
+        if (dist < 18 && elapsed < 400) widget.onMinimize();
+        _downPosition = null;
+        _downTime = null;
+      },
+      onPointerCancel: (_) {
+        _downPosition = null;
+        _downTime = null;
+      },
+      child: const SizedBox.expand(),
+    );
+  }
+}
+
+/// Single tab: gold text + short underline when active, grey when inactive
+class _TabBarTab extends StatelessWidget {
+  final String label;
+  final bool isActive;
+  final VoidCallback onTap;
+  final bool isLocked;
+
+  const _TabBarTab({
+    required this.label,
+    required this.isActive,
+    required this.onTap,
+    this.isLocked = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(18),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
+          decoration: BoxDecoration(
+            color: isActive
+                ? AppColors.ashramAccentGold.withValues(alpha: 0.18)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(18),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (isLocked) ...[
+                    Icon(Icons.lock, size: 10, color: isActive ? AppColors.ashramAccentGold : Colors.white54),
+                    const SizedBox(width: 4),
+                  ],
+                  Text(
+                    label,
+                    style: GoogleFonts.tenorSans(
+                      fontSize: 9,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 0.5,
+                      color: isActive
+                          ? AppColors.ashramAccentGold
+                          : Colors.white.withValues(alpha: 0.5),
+                    ),
+                  ),
+                ],
+              ),
+              if (isActive) ...[
+                const SizedBox(height: 3),
+                Container(
+                  width: 20,
+                  height: 2,
+                  decoration: BoxDecoration(
+                    color: AppColors.ashramAccentGold,
+                    borderRadius: BorderRadius.circular(1),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -334,7 +792,10 @@ class _AanganScreenState extends ConsumerState<AanganScreen>
 // ═══════════════════════════════════════════════════════════════════════════
 
 class _AuroraBackground extends StatefulWidget {
-  const _AuroraBackground();
+  final bool isNight;
+  final bool animate;
+
+  const _AuroraBackground({this.isNight = true, this.animate = true});
 
   @override
   State<_AuroraBackground> createState() => _AuroraBackgroundState();
@@ -349,8 +810,25 @@ class _AuroraBackgroundState extends State<_AuroraBackground>
     super.initState();
     _ctrl = AnimationController(
       vsync: this,
-      duration: const Duration(seconds: 20),
-    )..repeat();
+      duration: const Duration(seconds: 30),
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && widget.animate) {
+        _ctrl.repeat();
+      }
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant _AuroraBackground oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.animate != widget.animate) {
+      if (widget.animate) {
+        _ctrl.repeat();
+      } else {
+        _ctrl.stop();
+      }
+    }
   }
 
   @override
@@ -366,7 +844,10 @@ class _AuroraBackgroundState extends State<_AuroraBackground>
         animation: _ctrl,
         builder: (context, _) {
           return CustomPaint(
-            painter: _AuroraPainter(progress: _ctrl.value),
+            painter: _AuroraPainter(
+              progress: _ctrl.value,
+              isNight: widget.isNight,
+            ),
           );
         },
       ),
@@ -376,10 +857,15 @@ class _AuroraBackgroundState extends State<_AuroraBackground>
 
 class _AuroraPainter extends CustomPainter {
   final double progress;
-  _AuroraPainter({required this.progress});
+  final bool isNight;
+  _AuroraPainter({required this.progress, this.isNight = true});
 
   @override
   void paint(Canvas canvas, Size size) {
+    if (!isNight) {
+      _paintDaySky(canvas, size);
+      return;
+    }
     final cx = size.width / 2;
     final cy = size.height * 0.35;
     final t = progress * 2 * pi;
@@ -390,8 +876,8 @@ class _AuroraPainter extends CustomPainter {
       offset1,
       size.width * 0.55,
       [
-        const Color(0xFF1B0A3C).withOpacity(0.6),
-        const Color(0xFF0D1B2A).withOpacity(0.0),
+        const Color(0xFF1B0A3C).withValues(alpha: 0.6),
+        const Color(0xFF0D1B2A).withValues(alpha: 0.0),
       ],
     );
     canvas.drawRect(
@@ -406,33 +892,281 @@ class _AuroraPainter extends CustomPainter {
       offset2,
       size.width * 0.4,
       [
-        const Color(0xFFD4AF37).withOpacity(0.06),
-        const Color(0xFF0B1623).withOpacity(0.0),
+        const Color(0xFFD4AF37).withValues(alpha: 0.06),
+        const Color(0xFF0B1623).withValues(alpha: 0.0),
       ],
     );
     canvas.drawRect(
         Rect.fromLTWH(0, 0, size.width, size.height), Paint()..shader = gradient2);
+  }
 
-    // Nebula cloud 3 — subtle teal accent, opposite motion
-    final offset3 =
-        Offset(cx + cos(t * 0.8 + 2) * 80, cy + sin(t * 0.6 + 1) * 50);
-    final gradient3 = ui.Gradient.radial(
-      offset3,
-      size.width * 0.35,
-      [
-        const Color(0xFF0A4D68).withOpacity(0.15),
-        const Color(0xFF0B1623).withOpacity(0.0),
-      ],
-    );
+  /// Day/morning: black background (same as night) so UI is consistent and text stays visible.
+  void _paintDaySky(Canvas canvas, Size size) {
     canvas.drawRect(
-        Rect.fromLTWH(0, 0, size.width, size.height),
-        Paint()
-          ..shader = gradient3
-          ..blendMode = BlendMode.screen);
+      Rect.fromLTWH(0, 0, size.width, size.height),
+      Paint()..color = const Color(0xFF0B1623),
+    );
   }
 
   @override
-  bool shouldRepaint(covariant _AuroraPainter old) => old.progress != progress;
+  bool shouldRepaint(covariant _AuroraPainter old) =>
+      old.progress != progress || old.isNight != isNight;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// LAYER: SHINING STARS — Twinkling starfield (Aatma section)
+// ═══════════════════════════════════════════════════════════════════════════
+
+class _ShiningStars extends StatefulWidget {
+  final bool animate;
+
+  const _ShiningStars({this.animate = true});
+
+  @override
+  State<_ShiningStars> createState() => _ShiningStarsState();
+}
+
+class _ShiningStarsState extends State<_ShiningStars>
+    with SingleTickerProviderStateMixin {
+  late AnimationController _ctrl;
+  late List<_Star> _stars;
+  final _rng = Random(123);
+
+  @override
+  void initState() {
+    super.initState();
+    _stars = List.generate(55, (_) => _Star(_rng));
+    _ctrl = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 4),
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && widget.animate) {
+        _ctrl.repeat();
+      }
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant _ShiningStars oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.animate != widget.animate) {
+      if (widget.animate) {
+        _ctrl.repeat();
+      } else {
+        _ctrl.stop();
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: _ctrl,
+        builder: (context, _) {
+          return CustomPaint(
+            painter: _ShiningStarsPainter(
+              stars: _stars,
+              time: _ctrl.value,
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _Star {
+  final double x;
+  final double y;
+  final double size;
+  final double phase;
+  final double twinkleSpeed;
+
+  _Star(Random rng)
+      : x = rng.nextDouble(),
+        y = rng.nextDouble() * 0.65,
+        size = 0.8 + rng.nextDouble() * 1.8,
+        phase = rng.nextDouble() * 2 * pi,
+        twinkleSpeed = 2 + rng.nextDouble() * 4;
+}
+
+class _ShiningStarsPainter extends CustomPainter {
+  final List<_Star> stars;
+  final double time;
+
+  _ShiningStarsPainter({required this.stars, required this.time});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    for (final s in stars) {
+      final t = time * 2 * pi;
+      final twinkle = (sin(t * s.twinkleSpeed + s.phase) + 1) / 2;
+      final opacity = 0.2 + 0.6 * twinkle;
+      final paint = Paint()
+        ..color = Color.fromRGBO(255, 252, 240, opacity.clamp(0.0, 1.0));
+      canvas.drawCircle(
+        Offset(s.x * size.width, s.y * size.height),
+        s.size,
+        paint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _ShiningStarsPainter old) => old.time != time;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// LAYER: FALLING STARS — Occasional shooting stars (Aatma section)
+// ═══════════════════════════════════════════════════════════════════════════
+
+class _FallingStars extends StatefulWidget {
+  final bool animate;
+
+  const _FallingStars({this.animate = true});
+
+  @override
+  State<_FallingStars> createState() => _FallingStarsState();
+}
+
+class _FallingStarsState extends State<_FallingStars>
+    with SingleTickerProviderStateMixin {
+  late AnimationController _ctrl;
+  late List<_ShootingStar> _shooters;
+  final _rng = Random(456);
+
+  @override
+  void initState() {
+    super.initState();
+    _shooters = List.generate(5, (_) => _ShootingStar(_rng));
+    _ctrl = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 18),
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && widget.animate) {
+        _ctrl.repeat();
+      }
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant _FallingStars oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.animate != widget.animate) {
+      if (widget.animate) {
+        _ctrl.repeat();
+      } else {
+        _ctrl.stop();
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: _ctrl,
+        builder: (context, _) {
+          return CustomPaint(
+            painter: _FallingStarsPainter(
+              shooters: _shooters,
+              time: _ctrl.value,
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _ShootingStar {
+  final double startX;
+  final double startY;
+  final double angle; // direction of fall (radians)
+  final double length;
+  final double durationPhase; // 0..1 offset so not all fire at once
+  final double speed;
+
+  _ShootingStar(Random rng)
+      : startX = rng.nextDouble(),
+        startY = rng.nextDouble() * 0.35,
+        angle = pi / 2 + (rng.nextDouble() - 0.5) * 0.5,
+        length = 40 + rng.nextDouble() * 50,
+        durationPhase = rng.nextDouble(),
+        speed = 0.15 + rng.nextDouble() * 0.12;
+}
+
+class _FallingStarsPainter extends CustomPainter {
+  final List<_ShootingStar> shooters;
+  final double time;
+
+  _FallingStarsPainter({required this.shooters, required this.time});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final maxTravel = size.width + size.height;
+    const segments = 12;
+    for (final s in shooters) {
+      final cycle = (time + s.durationPhase) % 1.0;
+      if (cycle > 0.78) continue;
+      final t = cycle / 0.78;
+      final headX = (s.startX * size.width + cos(s.angle) * t * maxTravel);
+      final headY = (s.startY * size.height + sin(s.angle) * t * maxTravel);
+      final head = Offset(headX, headY);
+      final tail = Offset(
+        head.dx - cos(s.angle) * s.length,
+        head.dy - sin(s.angle) * s.length,
+      );
+      final fade = t < 0.08 ? t / 0.08 : (t > 0.92 ? (1 - t) / 0.08 : 1.0);
+      final opacity = (0.95 * fade).clamp(0.0, 1.0);
+      final glowOpacity = (0.4 * fade).clamp(0.0, 1.0);
+      for (int i = 0; i < segments; i++) {
+        final u0 = i / segments;
+        final u1 = (i + 1) / segments;
+        final p0 = Offset(
+          tail.dx + (head.dx - tail.dx) * u0,
+          tail.dy + (head.dy - tail.dy) * u0,
+        );
+        final p1 = Offset(
+          tail.dx + (head.dx - tail.dx) * u1,
+          tail.dy + (head.dy - tail.dy) * u1,
+        );
+        final w = 0.15 + 1.35 * u1;
+        final glowW = w + 4;
+        final paint = Paint()
+          ..color = Color.fromRGBO(255, 252, 245, opacity)
+          ..strokeWidth = w
+          ..strokeCap = StrokeCap.round
+          ..style = PaintingStyle.stroke;
+        canvas.drawLine(p0, p1, paint);
+        final glowPaint = Paint()
+          ..color = Color.fromRGBO(255, 252, 245, glowOpacity * 0.5)
+          ..strokeWidth = glowW
+          ..strokeCap = StrokeCap.round
+          ..style = PaintingStyle.stroke
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3);
+        canvas.drawLine(p0, p1, glowPaint);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _FallingStarsPainter old) => old.time != time;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -440,7 +1174,9 @@ class _AuroraPainter extends CustomPainter {
 // ═══════════════════════════════════════════════════════════════════════════
 
 class _AnimatedGeometryOverlay extends StatefulWidget {
-  const _AnimatedGeometryOverlay();
+  final bool animate;
+
+  const _AnimatedGeometryOverlay({this.animate = true});
 
   @override
   State<_AnimatedGeometryOverlay> createState() =>
@@ -457,7 +1193,24 @@ class _AnimatedGeometryOverlayState extends State<_AnimatedGeometryOverlay>
     _ctrl = AnimationController(
       vsync: this,
       duration: const Duration(seconds: 120), // Very slow rotation
-    )..repeat();
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && widget.animate) {
+        _ctrl.repeat();
+      }
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant _AnimatedGeometryOverlay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.animate != widget.animate) {
+      if (widget.animate) {
+        _ctrl.repeat();
+      } else {
+        _ctrl.stop();
+      }
+    }
   }
 
   @override
@@ -495,42 +1248,15 @@ class _AnimatedGeometryPainter extends CustomPainter {
     final cx = size.width / 2;
     final cy = size.height * 0.35;
 
-    canvas.save();
-    canvas.translate(cx, cy);
-    canvas.rotate(rotation * 0.1); // Very subtle rotation
-    canvas.translate(-cx, -cy);
-
-    // Diagonal lines — subtle golden grid
-    final opacity = 0.02 + pulse * 0.015; // Pulses between 2% and 3.5%
-    final paint = Paint()
-      ..color = Color.fromRGBO(212, 175, 55, opacity)
-      ..strokeWidth = 0.8;
-
-    const spacing = 70.0;
-    for (var i = -size.width; i < size.width * 2; i += spacing) {
-      canvas.drawLine(
-        Offset(i, 0),
-        Offset(i + size.height, size.height),
-        paint,
-      );
-      canvas.drawLine(
-        Offset(i, size.height),
-        Offset(i + size.height, 0),
-        paint,
-      );
-    }
-
-    canvas.restore();
-
     // Concentric sacred circles around the Om area
     final circlePaint = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = 0.5;
 
-    for (var i = 0; i < 4; i++) {
-      final radius = 100.0 + i * 50 + pulse * 8;
+    for (var i = 0; i < 3; i++) {
+      final radius = 100.0 + i * 55 + pulse * 6;
       circlePaint.color =
-          Color.fromRGBO(212, 175, 55, 0.04 - i * 0.008);
+          Color.fromRGBO(212, 175, 55, 0.04 - i * 0.01);
       canvas.drawCircle(Offset(cx, cy), radius, circlePaint);
     }
   }
@@ -545,7 +1271,9 @@ class _AnimatedGeometryPainter extends CustomPainter {
 // ═══════════════════════════════════════════════════════════════════════════
 
 class _AmbientParticles extends StatefulWidget {
-  const _AmbientParticles();
+  final bool animate;
+
+  const _AmbientParticles({this.animate = true});
 
   @override
   State<_AmbientParticles> createState() => _AmbientParticlesState();
@@ -560,11 +1288,28 @@ class _AmbientParticlesState extends State<_AmbientParticles>
   @override
   void initState() {
     super.initState();
-    _particles = List.generate(35, (_) => _DustParticle(_rng));
+    _particles = List.generate(14, (_) => _DustParticle(_rng));
     _ctrl = AnimationController(
       vsync: this,
-      duration: const Duration(seconds: 10),
-    )..repeat();
+      duration: const Duration(seconds: 14),
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && widget.animate) {
+        _ctrl.repeat();
+      }
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant _AmbientParticles oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.animate != widget.animate) {
+      if (widget.animate) {
+        _ctrl.repeat();
+      } else {
+        _ctrl.stop();
+      }
+    }
   }
 
   @override
@@ -633,17 +1378,6 @@ class _AmbientParticlePainter extends CustomPainter {
         p.size,
         paint,
       );
-
-      // Tiny glow around larger particles
-      if (p.size > 2) {
-        paint.color = Color.fromRGBO(212, 175, 55, (alpha * 0.3).clamp(0.0, 1.0));
-        paint.maskFilter = const MaskFilter.blur(BlurStyle.normal, 4);
-        canvas.drawCircle(
-          Offset(px * size.width, py * size.height),
-          p.size * 1.5,
-          paint,
-        );
-      }
     }
   }
 
@@ -657,7 +1391,9 @@ class _AmbientParticlePainter extends CustomPainter {
 // ═══════════════════════════════════════════════════════════════════════════
 
 class _FloatingLotusPetals extends StatefulWidget {
-  const _FloatingLotusPetals();
+  final bool animate;
+
+  const _FloatingLotusPetals({this.animate = true});
 
   @override
   State<_FloatingLotusPetals> createState() => _FloatingLotusPetalsState();
@@ -672,11 +1408,28 @@ class _FloatingLotusPetalsState extends State<_FloatingLotusPetals>
   @override
   void initState() {
     super.initState();
-    _petals = List.generate(8, (_) => _LotusPetal(_rng));
+    _petals = List.generate(4, (_) => _LotusPetal(_rng));
     _ctrl = AnimationController(
       vsync: this,
-      duration: const Duration(seconds: 15),
-    )..repeat();
+      duration: const Duration(seconds: 18),
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && widget.animate) {
+        _ctrl.repeat();
+      }
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant _FloatingLotusPetals oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.animate != widget.animate) {
+      if (widget.animate) {
+        _ctrl.repeat();
+      } else {
+        _ctrl.stop();
+      }
+    }
   }
 
   @override
@@ -778,7 +1531,9 @@ class _LotusPetalPainter extends CustomPainter {
 // ═══════════════════════════════════════════════════════════════════════════
 
 class _GodRays extends StatefulWidget {
-  const _GodRays();
+  final bool animate;
+
+  const _GodRays({this.animate = true});
 
   @override
   State<_GodRays> createState() => _GodRaysState();
@@ -793,8 +1548,25 @@ class _GodRaysState extends State<_GodRays>
     super.initState();
     _ctrl = AnimationController(
       vsync: this,
-      duration: const Duration(seconds: 8),
-    )..repeat();
+      duration: const Duration(seconds: 12),
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && widget.animate) {
+        _ctrl.repeat();
+      }
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant _GodRays oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.animate != widget.animate) {
+      if (widget.animate) {
+        _ctrl.repeat();
+      } else {
+        _ctrl.stop();
+      }
+    }
   }
 
   @override
@@ -829,9 +1601,9 @@ class _GodRaysPainter extends CustomPainter {
     final t = time * 2 * pi;
     final maxRadius = size.width * 0.8;
 
-    // Draw 12 light rays rotating slowly
-    for (var i = 0; i < 12; i++) {
-      final angle = (i / 12) * 2 * pi + t * 0.2;
+    // Draw 6 light rays (reduced for performance)
+    for (var i = 0; i < 6; i++) {
+      final angle = (i / 6) * 2 * pi + t * 0.2;
       final rayOpacity = 0.025 + 0.015 * sin(t * 2 + i * 0.8);
       final rayWidth = 0.08 + 0.03 * sin(t + i * 1.2);
 
@@ -884,7 +1656,9 @@ class _GodRaysPainter extends CustomPainter {
 // ═══════════════════════════════════════════════════════════════════════════
 
 class _EnergyPulseWaves extends StatefulWidget {
-  const _EnergyPulseWaves();
+  final bool animate;
+
+  const _EnergyPulseWaves({this.animate = true});
 
   @override
   State<_EnergyPulseWaves> createState() => _EnergyPulseWavesState();
@@ -899,8 +1673,25 @@ class _EnergyPulseWavesState extends State<_EnergyPulseWaves>
     super.initState();
     _ctrl = AnimationController(
       vsync: this,
-      duration: const Duration(seconds: 6),
-    )..repeat();
+      duration: const Duration(seconds: 8),
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && widget.animate) {
+        _ctrl.repeat();
+      }
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant _EnergyPulseWaves oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.animate != widget.animate) {
+      if (widget.animate) {
+        _ctrl.repeat();
+      } else {
+        _ctrl.stop();
+      }
+    }
   }
 
   @override
@@ -961,7 +1752,9 @@ class _EnergyPulsePainter extends CustomPainter {
 
 class _TouchRippleLayer extends StatefulWidget {
   final Widget child;
-  const _TouchRippleLayer({required this.child});
+  final VoidCallback? onTap;
+
+  const _TouchRippleLayer({required this.child, this.onTap});
 
   @override
   State<_TouchRippleLayer> createState() => _TouchRippleLayerState();
@@ -970,8 +1763,11 @@ class _TouchRippleLayer extends StatefulWidget {
 class _TouchRippleLayerState extends State<_TouchRippleLayer>
     with TickerProviderStateMixin {
   final List<_RippleData> _ripples = [];
+  final List<Offset> _trailPoints = [];
+  static const int _maxTrailPoints = 40;
 
   void _addRipple(Offset position) {
+    widget.onTap?.call();
     HapticFeedback.lightImpact();
     final ctrl = AnimationController(
       vsync: this,
@@ -991,6 +1787,17 @@ class _TouchRippleLayerState extends State<_TouchRippleLayer>
     });
   }
 
+  void _addTrailPoint(Offset position) {
+    setState(() {
+      _trailPoints.add(position);
+      if (_trailPoints.length > _maxTrailPoints) _trailPoints.removeAt(0);
+    });
+  }
+
+  void _clearTrail() {
+    setState(() => _trailPoints.clear());
+  }
+
   @override
   void dispose() {
     for (final r in _ripples) {
@@ -1001,30 +1808,92 @@ class _TouchRippleLayerState extends State<_TouchRippleLayer>
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      behavior: HitTestBehavior.translucent,
-      onTapDown: (details) => _addRipple(details.localPosition),
-      child: Stack(
-        children: [
-          widget.child,
-          if (_ripples.isNotEmpty)
-            Positioned.fill(
-              child: RepaintBoundary(
-                child: AnimatedBuilder(
-                  animation: Listenable.merge(
-                      _ripples.map((r) => r.controller).toList()),
-                  builder: (context, _) {
-                    return CustomPaint(
-                      painter: _TouchRipplePainter(ripples: _ripples),
-                    );
-                  },
+    return Listener(
+      onPointerDown: (e) {
+        _addRipple(e.localPosition);
+        _clearTrail();
+      },
+      onPointerMove: (e) => _addTrailPoint(e.localPosition),
+      onPointerUp: (_) => _clearTrail(),
+      onPointerCancel: (_) => _clearTrail(),
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onTapDown: (details) => _addRipple(details.localPosition),
+        child: Stack(
+          children: [
+            widget.child,
+            if (_trailPoints.length > 1)
+              Positioned.fill(
+                child: RepaintBoundary(
+                  child: CustomPaint(
+                    painter: _LightningTrailPainter(points: _trailPoints),
+                  ),
                 ),
               ),
-            ),
-        ],
+            if (_ripples.isNotEmpty)
+              Positioned.fill(
+                child: RepaintBoundary(
+                  child: AnimatedBuilder(
+                    animation: Listenable.merge(
+                        _ripples.map((r) => r.controller).toList()),
+                    builder: (context, _) {
+                      return CustomPaint(
+                        painter: _TouchRipplePainter(ripples: _ripples),
+                      );
+                    },
+                  ),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }
+}
+
+class _LightningTrailPainter extends CustomPainter {
+  final List<Offset> points;
+
+  _LightningTrailPainter({required this.points});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (points.length < 2) return;
+    const coreColor = Color(0xFFE8D48A);
+    const glowColor = Color(0xFFFFE066);
+    final n = points.length;
+
+    for (var i = 0; i < n - 1; i++) {
+      final p0 = points[i];
+      final p1 = points[i + 1];
+      final opacity = ((i + 1) / n).clamp(0.2, 1.0);
+      final strokeWidth = 1.5 + (opacity * 2.5);
+      final glowWidth = strokeWidth + 5;
+
+      canvas.drawLine(
+        p0,
+        p1,
+        Paint()
+          ..color = glowColor.withValues(alpha: opacity * 0.4)
+          ..strokeWidth = glowWidth
+          ..strokeCap = StrokeCap.round
+          ..style = PaintingStyle.stroke,
+      );
+      canvas.drawLine(
+        p0,
+        p1,
+        Paint()
+          ..color = coreColor.withValues(alpha: opacity * 0.95)
+          ..strokeWidth = strokeWidth
+          ..strokeCap = StrokeCap.round
+          ..style = PaintingStyle.stroke,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _LightningTrailPainter old) =>
+      old.points.length != points.length;
 }
 
 class _RippleData {

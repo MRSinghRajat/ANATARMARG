@@ -1,22 +1,41 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_fonts/google_fonts.dart';
+import '../../../../core/l10n/localized.dart';
+import '../../../profile/presentation/providers/language_provider.dart';
 import '../../data/models/granthalaya_models.dart';
+import '../../data/services/granthalaya_bookmarks_service.dart';
+import '../../data/services/granthalaya_recent_service.dart';
+import '../../data/services/reader_preferences_service.dart';
+import '../widgets/reader_settings_modal.dart';
 
-class SacredTextReaderScreen extends StatefulWidget {
+class SacredTextReaderScreen extends ConsumerStatefulWidget {
   final SacredTextModel sacredText;
   const SacredTextReaderScreen({super.key, required this.sacredText});
 
   @override
-  State<SacredTextReaderScreen> createState() => _SacredTextReaderScreenState();
+  ConsumerState<SacredTextReaderScreen> createState() => _SacredTextReaderScreenState();
 }
 
-class _SacredTextReaderScreenState extends State<SacredTextReaderScreen>
+class _SacredTextReaderScreenState extends ConsumerState<SacredTextReaderScreen>
     with TickerProviderStateMixin {
   late AnimationController _fadeController;
   late AnimationController _decorController;
-  bool _showHindi = true;
+  /// Null = follow [languageProvider]; true/false = mid-read override (AM-61).
+  bool? _overrideHindi;
   bool _showBenefits = false;
+  bool _isBookmarked = false;
+  final GranthalayaBookmarksService _bookmarksService =
+      GranthalayaBookmarksService();
+  final ReaderPreferencesService _readerPrefs = ReaderPreferencesService();
+  double _fontSize = 18.0;
+  ReaderFont _readerFont = ReaderFont.serif;
+  ReaderTheme _readerTheme = ReaderTheme.paper;
+  ReaderLayout _readerLayout = ReaderLayout.card;
+
+  bool get _showHindi =>
+      _overrideHindi ?? (ref.watch(languageProvider) == 'hi');
 
   static const _bg1 = Color(0xFF0D0B08);
   static const _bg2 = Color(0xFF1A1510);
@@ -27,6 +46,20 @@ class _SacredTextReaderScreenState extends State<SacredTextReaderScreen>
   @override
   void initState() {
     super.initState();
+    GranthalayaRecentService().recordSacredTextOpened(widget.sacredText.id);
+    _loadBookmarkState();
+    _readerPrefs.loadFontSize().then((v) {
+      if (mounted) setState(() => _fontSize = v);
+    });
+    _readerPrefs.loadFont().then((v) {
+      if (mounted) setState(() => _readerFont = v);
+    });
+    _readerPrefs.loadTheme().then((v) {
+      if (mounted) setState(() => _readerTheme = v);
+    });
+    _readerPrefs.loadLayout().then((v) {
+      if (mounted) setState(() => _readerLayout = v);
+    });
     _fadeController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 700),
@@ -35,6 +68,16 @@ class _SacredTextReaderScreenState extends State<SacredTextReaderScreen>
       vsync: this,
       duration: const Duration(milliseconds: 1000),
     )..forward();
+  }
+
+  Future<void> _loadBookmarkState() async {
+    final b = await _bookmarksService.isSacredTextBookmarked(widget.sacredText.id);
+    if (mounted) setState(() => _isBookmarked = b);
+  }
+
+  Future<void> _toggleBookmark() async {
+    await _bookmarksService.toggleSacredTextBookmark(widget.sacredText.id);
+    if (mounted) setState(() => _isBookmarked = !_isBookmarked);
   }
 
   @override
@@ -67,39 +110,43 @@ class _SacredTextReaderScreenState extends State<SacredTextReaderScreen>
                     parent: _fadeController,
                     curve: Curves.easeIn,
                   ),
-                  child: SingleChildScrollView(
-                    physics: const BouncingScrollPhysics(),
-                    padding: const EdgeInsets.symmetric(horizontal: 20),
-                    child: Column(
-                      children: [
-                        const SizedBox(height: 16),
-                        FadeTransition(
-                          opacity: CurvedAnimation(
-                            parent: _decorController,
-                            curve: Curves.easeInOut,
+                  child: InteractiveViewer(
+                    minScale: 0.6,
+                    maxScale: 3.5,
+                    child: SingleChildScrollView(
+                      physics: const BouncingScrollPhysics(),
+                      padding: const EdgeInsets.symmetric(horizontal: 20),
+                      child: Column(
+                        children: [
+                          const SizedBox(height: 16),
+                          FadeTransition(
+                            opacity: CurvedAnimation(
+                              parent: _decorController,
+                              curve: Curves.easeInOut,
+                            ),
+                            child: _buildOrnament(),
                           ),
-                          child: _buildOrnament(),
-                        ),
-                        const SizedBox(height: 20),
-                        _buildTypeAndInfo(t),
-                        const SizedBox(height: 20),
-                        _buildMainText(t),
-                        const SizedBox(height: 24),
-                        if (t.benefits != null || t.whenToRecite != null) ...[
-                          _buildDivider(),
                           const SizedBox(height: 20),
-                          _buildBenefitsToggle(t),
+                          _buildTypeAndInfo(t),
                           const SizedBox(height: 20),
+                          _buildMainText(t),
+                          const SizedBox(height: 24),
+                          if (t.benefits != null || t.whenToRecite != null) ...[
+                            _buildDivider(),
+                            const SizedBox(height: 20),
+                            _buildBenefitsToggle(t),
+                            const SizedBox(height: 20),
+                          ],
+                          FadeTransition(
+                            opacity: CurvedAnimation(
+                              parent: _decorController,
+                              curve: Curves.easeInOut,
+                            ),
+                            child: _buildOrnament(),
+                          ),
+                          const SizedBox(height: 80),
                         ],
-                        FadeTransition(
-                          opacity: CurvedAnimation(
-                            parent: _decorController,
-                            curve: Curves.easeInOut,
-                          ),
-                          child: _buildOrnament(),
-                        ),
-                        const SizedBox(height: 80),
-                      ],
+                      ),
                     ),
                   ),
                 ),
@@ -119,6 +166,7 @@ class _SacredTextReaderScreenState extends State<SacredTextReaderScreen>
           Row(
             children: [
               IconButton(
+                tooltip: localized(ref, en: 'Back', hi: 'वापस'),
                 icon: const Icon(Icons.arrow_back_ios_new,
                     color: _gold, size: 20),
                 onPressed: () => Navigator.pop(context),
@@ -128,7 +176,7 @@ class _SacredTextReaderScreenState extends State<SacredTextReaderScreen>
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      t.title,
+                      localized(ref, en: t.title, hi: t.titleHindi),
                       style: GoogleFonts.crimsonPro(
                         fontSize: 18,
                         fontWeight: FontWeight.bold,
@@ -137,16 +185,24 @@ class _SacredTextReaderScreenState extends State<SacredTextReaderScreen>
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
-                    if (t.titleHindi != null)
-                      Text(
-                        t.titleHindi!,
-                        style: GoogleFonts.poppins(
-                          fontSize: 12,
-                          color: _gold.withValues(alpha: 0.5),
-                        ),
-                      ),
                   ],
                 ),
+              ),
+              IconButton(
+                tooltip: _isBookmarked
+                    ? localized(ref, en: 'Remove bookmark', hi: 'बुकमार्क हटाएँ')
+                    : localized(ref, en: 'Add bookmark', hi: 'बुकमार्क जोड़ें'),
+                icon: Icon(
+                  _isBookmarked ? Icons.bookmark : Icons.bookmark_border,
+                  color: _gold,
+                  size: 24,
+                ),
+                onPressed: _toggleBookmark,
+              ),
+              IconButton(
+                tooltip: localized(ref, en: 'Reading settings', hi: 'पढ़ने की सेटिंग'),
+                icon: const Icon(Icons.settings_outlined, color: _gold, size: 22),
+                onPressed: () => _showReaderSettings(context),
               ),
               _buildLanguageToggle(),
             ],
@@ -174,9 +230,45 @@ class _SacredTextReaderScreenState extends State<SacredTextReaderScreen>
     );
   }
 
+  void _showReaderSettings(BuildContext context) {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (ctx) => ReaderSettingsModal(
+        currentFontSize: _fontSize,
+        currentTheme: _readerTheme,
+        currentFont: _readerFont,
+        currentLayout: _readerLayout,
+        onFontSizeChanged: (v) {
+          setState(() => _fontSize = v);
+          _readerPrefs.saveFontSize(v);
+        },
+        onThemeChanged: (v) {
+          setState(() => _readerTheme = v);
+          _readerPrefs.saveTheme(v);
+        },
+        onFontChanged: (v) {
+          setState(() => _readerFont = v);
+          _readerPrefs.saveFont(v);
+        },
+        onLayoutChanged: (v) {
+          setState(() => _readerLayout = v);
+          _readerPrefs.saveLayout(v);
+        },
+      ),
+    );
+  }
+
   Widget _buildLangButton(String label, bool active) {
-    return GestureDetector(
-      onTap: () => setState(() => _showHindi = label == 'HI'),
+    return Semantics(
+      identifier: 'sacred_text_lang_${label.toLowerCase()}',
+      button: true,
+      label: label,
+      selected: active,
+      excludeSemantics: true,
+      child: GestureDetector(
+      onTap: () => setState(() => _overrideHindi = label == 'HI'),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 200),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
@@ -192,6 +284,7 @@ class _SacredTextReaderScreenState extends State<SacredTextReaderScreen>
             color: active ? _gold : Colors.white38,
           ),
         ),
+      ),
       ),
     );
   }
@@ -300,8 +393,9 @@ class _SacredTextReaderScreenState extends State<SacredTextReaderScreen>
       ),
       child: SelectableText(
         text,
-        style: GoogleFonts.crimsonPro(
-          fontSize: _showHindi ? 18 : 16,
+        style: TextStyle(
+          fontFamily: ReaderSettingsModal.getFontFamily(_readerFont) ?? GoogleFonts.crimsonPro().fontFamily,
+          fontSize: _showHindi ? _fontSize + 1 : _fontSize - 1,
           height: _showHindi ? 2.0 : 1.8,
           color: const Color(0xFFE8E0D4),
           letterSpacing: 0.3,
@@ -401,8 +495,9 @@ class _SacredTextReaderScreenState extends State<SacredTextReaderScreen>
                     const SizedBox(height: 8),
                     Text(
                       t.benefits!,
-                      style: GoogleFonts.crimsonPro(
-                        fontSize: 15,
+                      style: TextStyle(
+                        fontFamily: ReaderSettingsModal.getFontFamily(_readerFont) ?? GoogleFonts.crimsonPro().fontFamily,
+                        fontSize: _fontSize - 2,
                         color: _goldLight.withValues(alpha: 0.8),
                         height: 1.6,
                       ),
@@ -422,8 +517,9 @@ class _SacredTextReaderScreenState extends State<SacredTextReaderScreen>
                     const SizedBox(height: 8),
                     Text(
                       t.whenToRecite!,
-                      style: GoogleFonts.crimsonPro(
-                        fontSize: 15,
+                      style: TextStyle(
+                        fontFamily: ReaderSettingsModal.getFontFamily(_readerFont) ?? GoogleFonts.crimsonPro().fontFamily,
+                        fontSize: _fontSize - 2,
                         color: _goldLight.withValues(alpha: 0.8),
                         height: 1.6,
                       ),

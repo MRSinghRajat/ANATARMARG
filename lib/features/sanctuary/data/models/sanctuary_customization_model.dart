@@ -9,7 +9,12 @@ class SanctuaryCustomization {
   final SanctuaryAnimationStyle animationStyle;
   final BackgroundStyle backgroundStyle;
   final GlowColor glowColor;
-  final DeityImage? deityImage;
+  /// Deity id from [DeityConfig.id]; null = show Om.
+  final String? deityImageId;
+  /// Zoom scale for deity image (1.0 = default).
+  final double deityImageScale;
+  /// Fit mode: null = use scale only; contain/cover = zoom to fit then apply.
+  final BoxFit? deityImageFit;
   final FrameStyle frameStyle;
   final SpecialEffect specialEffect;
   final ParticleStyle particleStyle;
@@ -19,9 +24,11 @@ class SanctuaryCustomization {
     this.ringStyle = RingStyle.singleRing,
     this.ringColor = RingColor.gold,
     this.animationStyle = SanctuaryAnimationStyle.gentle,
-    this.backgroundStyle = BackgroundStyle.geometricLines,
+    this.backgroundStyle = BackgroundStyle.cosmicGradient,
     this.glowColor = GlowColor.gold,
-    this.deityImage,
+    this.deityImageId,
+    this.deityImageScale = 1.0,
+    this.deityImageFit,
     this.frameStyle = FrameStyle.none,
     this.specialEffect = SpecialEffect.none,
     this.particleStyle = ParticleStyle.none,
@@ -37,7 +44,9 @@ class SanctuaryCustomization {
     'animationStyle': animationStyle.name,
     'backgroundStyle': backgroundStyle.name,
     'glowColor': glowColor.name,
-    'deityImage': deityImage?.name,
+    'deityImage': deityImageId,
+    'deityImageScale': deityImageScale,
+    'deityImageFit': deityImageFit == null ? null : deityImageFit == BoxFit.contain ? 'contain' : 'cover',
     'frameStyle': frameStyle.name,
     'specialEffect': specialEffect.name,
     'particleStyle': particleStyle.name,
@@ -63,18 +72,19 @@ class SanctuaryCustomization {
       ),
       backgroundStyle: BackgroundStyle.values.firstWhere(
         (e) => e.name == json['backgroundStyle'],
-        orElse: () => BackgroundStyle.geometricLines,
+        orElse: () => BackgroundStyle.cosmicGradient,
       ),
       glowColor: GlowColor.values.firstWhere(
         (e) => e.name == json['glowColor'],
         orElse: () => GlowColor.gold,
       ),
-      deityImage: json['deityImage'] != null
-          ? DeityImage.values.firstWhere(
-              (e) => e.name == json['deityImage'],
-              orElse: () => DeityImage.ganesha,
-            )
-          : null,
+      deityImageId: json['deityImage'] as String?,
+      deityImageScale: (json['deityImageScale'] as num?)?.toDouble() ?? 1.0,
+      deityImageFit: json['deityImageFit'] == 'contain'
+          ? BoxFit.contain
+          : json['deityImageFit'] == 'cover'
+              ? BoxFit.cover
+              : null,
       frameStyle: FrameStyle.values.firstWhere(
         (e) => e.name == json['frameStyle'],
         orElse: () => FrameStyle.none,
@@ -97,8 +107,10 @@ class SanctuaryCustomization {
     SanctuaryAnimationStyle? animationStyle,
     BackgroundStyle? backgroundStyle,
     GlowColor? glowColor,
-    DeityImage? deityImage,
+    String? deityImageId,
     bool clearDeityImage = false,
+    double? deityImageScale,
+    BoxFit? deityImageFit,
     FrameStyle? frameStyle,
     SpecialEffect? specialEffect,
     ParticleStyle? particleStyle,
@@ -110,7 +122,9 @@ class SanctuaryCustomization {
       animationStyle: animationStyle ?? this.animationStyle,
       backgroundStyle: backgroundStyle ?? this.backgroundStyle,
       glowColor: glowColor ?? this.glowColor,
-      deityImage: clearDeityImage ? null : (deityImage ?? this.deityImage),
+      deityImageId: clearDeityImage ? null : (deityImageId ?? this.deityImageId),
+      deityImageScale: deityImageScale ?? this.deityImageScale,
+      deityImageFit: deityImageFit ?? this.deityImageFit,
       frameStyle: frameStyle ?? this.frameStyle,
       specialEffect: specialEffect ?? this.specialEffect,
       particleStyle: particleStyle ?? this.particleStyle,
@@ -281,7 +295,7 @@ extension OmStyleMeta on OmStyle {
     }
   }
 
-  int get coinCost => 0;
+  int get coinCost => isDefault ? 0 : rarity.karmaCost;
 
   ItemRarity get rarity {
     switch (this) {
@@ -428,7 +442,7 @@ extension RingStyleMeta on RingStyle {
     }
   }
 
-  int get coinCost => 0;
+  int get coinCost => isDefault ? 0 : rarity.karmaCost;
 
   ItemRarity get rarity {
     switch (this) {
@@ -662,7 +676,7 @@ extension RingColorMeta on RingColor {
     return [primaryColor, secondaryColor];
   }
 
-  int get coinCost => 0;
+  int get coinCost => isDefault ? 0 : rarity.karmaCost;
 
   ItemRarity get rarity => ItemRarity.common;
 
@@ -759,7 +773,7 @@ extension SanctuaryAnimationStyleMeta on SanctuaryAnimationStyle {
     }
   }
 
-  int get coinCost => 0;
+  int get coinCost => isDefault ? 0 : rarity.karmaCost;
 
   ItemRarity get rarity {
     switch (this) {
@@ -837,12 +851,11 @@ extension BackgroundStyleMeta on BackgroundStyle {
     }
   }
 
-  // TODO: Add pricing later - all free for now
-  int get coinCost => 0;
+  int get coinCost => isDefault ? 0 : rarity.karmaCost;
 
   ItemRarity get rarity => ItemRarity.common;
 
-  bool get isDefault => this == BackgroundStyle.geometricLines;
+  bool get isDefault => this == BackgroundStyle.cosmicGradient;
 }
 
 /// Glow/aura colors for Om
@@ -889,73 +902,54 @@ extension GlowColorMeta on GlowColor {
     }
   }
 
-  // TODO: Add pricing later - all free for now
-  int get coinCost => 0;
+  int get coinCost => isDefault ? 0 : rarity.karmaCost;
 
   ItemRarity get rarity => ItemRarity.common;
 
   bool get isDefault => this == GlowColor.gold;
 }
 
-/// Indian deity images (premium replacements for Om)
-enum DeityImage {
-  ganesha,
-  shiva,
-  krishna,
-  lakshmi,
-  hanuman,
-  durga,
-  saraswati,
-  vishnu,
+/// Single deity definition. Add new deities here and place image at assets/images/deities/{id}.webp.
+class DeityConfig {
+  final String id;
+  final String displayName;
+  final String emoji;
+  final String description;
+
+  const DeityConfig({
+    required this.id,
+    required this.displayName,
+    required this.emoji,
+    required this.description,
+  });
+
+  String get assetPath => 'assets/images/deities/$id.webp';
 }
 
-extension DeityImageMeta on DeityImage {
-  String get displayName {
-    switch (this) {
-      case DeityImage.ganesha: return 'Lord Ganesha';
-      case DeityImage.shiva: return 'Lord Shiva';
-      case DeityImage.krishna: return 'Lord Krishna';
-      case DeityImage.lakshmi: return 'Goddess Lakshmi';
-      case DeityImage.hanuman: return 'Lord Hanuman';
-      case DeityImage.durga: return 'Goddess Durga';
-      case DeityImage.saraswati: return 'Goddess Saraswati';
-      case DeityImage.vishnu: return 'Lord Vishnu';
-    }
+/// All available deities. To add more: add WebP to assets/images/deities/{id}.webp and one entry here.
+const List<DeityConfig> deityConfigs = [
+  DeityConfig(id: 'ganesha', displayName: 'Lord Ganesha', emoji: '🐘', description: 'Remover of obstacles'),
+  DeityConfig(id: 'shiva', displayName: 'Lord Shiva', emoji: '🔱', description: 'The destroyer and transformer'),
+  DeityConfig(id: 'krishna', displayName: 'Lord Krishna', emoji: '🦚', description: 'The divine playful one'),
+  DeityConfig(id: 'lakshmi', displayName: 'Goddess Lakshmi', emoji: '🪷', description: 'Goddess of wealth and prosperity'),
+  DeityConfig(id: 'hanuman', displayName: 'Lord Hanuman', emoji: '🐒', description: 'Symbol of strength and devotion'),
+  DeityConfig(id: 'durga', displayName: 'Goddess Durga', emoji: '🦁', description: 'The invincible one'),
+  DeityConfig(id: 'saraswati', displayName: 'Goddess Saraswati', emoji: '🎸', description: 'Goddess of knowledge and arts'),
+  DeityConfig(id: 'vishnu', displayName: 'Lord Vishnu', emoji: '🪈', description: 'The preserver'),
+  DeityConfig(id: 'kartikeya', displayName: 'Lord Kartikeya', emoji: '🦚', description: 'God of war and victory'),
+  DeityConfig(id: 'narasimha', displayName: 'Lord Narasimha', emoji: '🦁', description: 'The fierce protector'),
+  DeityConfig(id: 'indra', displayName: 'Lord Indra', emoji: '⚡', description: 'King of the devas'),
+  DeityConfig(id: 'rama', displayName: 'Lord Rama', emoji: '🏹', description: 'Embodiment of righteousness'),
+];
+
+/// Look up deity by id. Returns null if id is null or not found.
+DeityConfig? getDeityById(String? id) {
+  if (id == null || id.isEmpty) return null;
+  try {
+    return deityConfigs.firstWhere((d) => d.id == id);
+  } catch (_) {
+    return null;
   }
-
-  String get emoji {
-    switch (this) {
-      case DeityImage.ganesha: return '🐘';
-      case DeityImage.shiva: return '🔱';
-      case DeityImage.krishna: return '🦚';
-      case DeityImage.lakshmi: return '🪷';
-      case DeityImage.hanuman: return '🐒';
-      case DeityImage.durga: return '🦁';
-      case DeityImage.saraswati: return '🎸';
-      case DeityImage.vishnu: return '🪈';
-    }
-  }
-
-  String get description {
-    switch (this) {
-      case DeityImage.ganesha: return 'Remover of obstacles';
-      case DeityImage.shiva: return 'The destroyer and transformer';
-      case DeityImage.krishna: return 'The divine playful one';
-      case DeityImage.lakshmi: return 'Goddess of wealth and prosperity';
-      case DeityImage.hanuman: return 'Symbol of strength and devotion';
-      case DeityImage.durga: return 'The invincible one';
-      case DeityImage.saraswati: return 'Goddess of knowledge and arts';
-      case DeityImage.vishnu: return 'The preserver';
-    }
-  }
-
-  // TODO: Add pricing later - all free for now
-  int get coinCost => 0;
-
-  // Keep legendary rarity for display purposes
-  ItemRarity get rarity => ItemRarity.legendary;
-
-  bool get isDefault => false;
 }
 
 /// Frame styles - different shapes beyond circles
@@ -1063,7 +1057,7 @@ extension FrameStyleMeta on FrameStyle {
     }
   }
 
-  int get coinCost => 0;
+  int get coinCost => isDefault ? 0 : rarity.karmaCost;
 
   ItemRarity get rarity {
     switch (this) {
@@ -1155,8 +1149,7 @@ extension SpecialEffectMeta on SpecialEffect {
     }
   }
 
-  // TODO: Add pricing later - all free for now
-  int get coinCost => 0;
+  int get coinCost => isDefault ? 0 : rarity.karmaCost;
 
   ItemRarity get rarity => ItemRarity.rare;
 
@@ -1211,8 +1204,7 @@ extension ParticleStyleMeta on ParticleStyle {
     }
   }
 
-  // TODO: Add pricing later - all free for now
-  int get coinCost => 0;
+  int get coinCost => isDefault ? 0 : rarity.karmaCost;
 
   ItemRarity get rarity => ItemRarity.common;
 
@@ -1228,12 +1220,17 @@ enum ItemRarity {
 }
 
 extension ItemRarityMeta on ItemRarity {
+  /// User-facing tier name. Enum values stay for logic; copy is devotional, not loot-box.
   String get displayName {
     switch (this) {
-      case ItemRarity.common: return 'Common';
-      case ItemRarity.rare: return 'Rare';
-      case ItemRarity.epic: return 'Epic';
-      case ItemRarity.legendary: return 'Legendary';
+      case ItemRarity.common:
+        return 'Traditional';
+      case ItemRarity.rare:
+        return 'Festival';
+      case ItemRarity.epic:
+        return 'Sacred';
+      case ItemRarity.legendary:
+        return 'Exclusive';
     }
   }
 
@@ -1243,6 +1240,294 @@ extension ItemRarityMeta on ItemRarity {
       case ItemRarity.rare: return const Color(0xFF2196F3);
       case ItemRarity.epic: return const Color(0xFF9C27B0);
       case ItemRarity.legendary: return const Color(0xFFFFD700);
+    }
+  }
+
+  /// Karma points required to unlock (free users). Default/free items use 0.
+  int get karmaCost {
+    switch (this) {
+      case ItemRarity.common: return 25;
+      case ItemRarity.rare: return 75;
+      case ItemRarity.epic: return 200;
+      case ItemRarity.legendary: return 400;
+    }
+  }
+
+  /// Exclusive (Pro) items cannot be bought with karma.
+  bool get isProOnly => this == ItemRarity.legendary;
+}
+
+/// Temple ground type (for 3D temple scene in Aangan)
+enum TempleGroundType {
+  mud,
+  white,
+  sand,
+  green,
+  water,
+  mountain,
+  marble,
+  stone,
+  wood,
+  mosaic,
+  kailash,
+}
+
+extension TempleGroundTypeMeta on TempleGroundType {
+  String get displayName {
+    switch (this) {
+      case TempleGroundType.mud: return 'Mud';
+      case TempleGroundType.white: return 'White';
+      case TempleGroundType.sand: return 'Sand';
+      case TempleGroundType.green: return 'Green';
+      case TempleGroundType.water: return 'Water';
+      case TempleGroundType.mountain: return 'Mountain';
+      case TempleGroundType.marble: return 'Marble';
+      case TempleGroundType.stone: return 'Stone';
+      case TempleGroundType.wood: return 'Wood';
+      case TempleGroundType.mosaic: return 'Mosaic';
+      case TempleGroundType.kailash: return 'Kailash';
+    }
+  }
+
+  String get emoji {
+    switch (this) {
+      case TempleGroundType.mud: return '🟫';
+      case TempleGroundType.white: return '⬜';
+      case TempleGroundType.sand: return '🟨';
+      case TempleGroundType.green: return '🟩';
+      case TempleGroundType.water: return '💧';
+      case TempleGroundType.mountain: return '🏔️';
+      case TempleGroundType.marble: return '⬜';
+      case TempleGroundType.stone: return '🪨';
+      case TempleGroundType.wood: return '🪵';
+      case TempleGroundType.mosaic: return '🔶';
+      case TempleGroundType.kailash: return '⛰️';
+    }
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// MANDIR 3D — Categories and items (mirrors aangan_3d.html tabs)
+// ═══════════════════════════════════════════════════════════════════════════
+
+enum MandirCategory {
+  /// 3D sacred temple vs 2D Shiv Ling (Flutter layer; not 3D JS).
+  mandir,
+  deities,
+  fx,
+  decor,
+  light,
+  ground,
+}
+
+extension MandirCategoryMeta on MandirCategory {
+  String get displayName {
+    switch (this) {
+      case MandirCategory.mandir: return 'Mandir';
+      case MandirCategory.deities: return 'Deities';
+      case MandirCategory.fx: return 'FX';
+      case MandirCategory.decor: return 'Decor';
+      case MandirCategory.light: return 'Light';
+      case MandirCategory.ground: return 'Ground';
+    }
+  }
+
+  String get emoji {
+    switch (this) {
+      case MandirCategory.mandir: return '🛕';
+      case MandirCategory.deities: return '🙏';
+      case MandirCategory.fx: return '✨';
+      case MandirCategory.decor: return '🏡';
+      case MandirCategory.light: return '🕯️';
+      case MandirCategory.ground: return '🏔️';
+    }
+  }
+}
+
+class MandirItem {
+  final String id;
+  final String name;
+  final String emoji;
+  final String jsCall;
+  final int cost;
+
+  const MandirItem({
+    required this.id,
+    required this.name,
+    required this.emoji,
+    required this.jsCall,
+    this.cost = 0,
+  });
+}
+
+class MandirItems {
+  static const String idSacredTemple = 'mandir_3d';
+  static const String idShivLing = 'mandir_shiv_ling';
+
+  static String _shortDeityShopLabel(String displayName) {
+    if (displayName.startsWith('Lord ')) return displayName.substring(5);
+    if (displayName.startsWith('Goddess ')) return displayName.substring(8);
+    return displayName;
+  }
+
+  static bool isValidMandirViewId(String id) =>
+      id == idSacredTemple || id == idShivLing;
+
+  /// Passed to `setMandirStructureView` in [aangan_3d.html].
+  static String mandirStructureViewJsArg(String mandirViewItemId) {
+    if (mandirViewItemId == idShivLing) return idShivLing;
+    return idSacredTemple;
+  }
+
+  static const List<MandirItem> mandirView = [
+    MandirItem(
+      id: idSacredTemple,
+      name: 'Sacred Temple',
+      emoji: '🛕',
+      jsCall: '',
+    ),
+    MandirItem(
+      id: idShivLing,
+      name: 'Shiv Linga',
+      emoji: '🔱',
+      jsCall: '',
+    ),
+  ];
+
+  static const List<MandirItem> omSymbols = [
+    MandirItem(id: 'om_classic', name: 'Om', emoji: '\u0950', jsCall: "setOmSymbol('\u0950',null)"),
+    MandirItem(id: 'swastik', name: 'Swastik', emoji: '\u5350', jsCall: "setOmSymbol('\u5350',null)"),
+    MandirItem(id: 'trishul', name: 'Trishul', emoji: '🔱', jsCall: "setOmSymbol('\u0924\u094D\u0930',null)"),
+    MandirItem(id: 'shri', name: 'Shri', emoji: '\u0936\u094D\u0930\u0940', jsCall: "setOmSymbol('\u0936\u094D\u0930\u0940',null)"),
+    MandirItem(id: 'rangoli', name: 'Rangoli', emoji: '\u2740', jsCall: "setOmSymbol('\u2740',null)"),
+    MandirItem(id: 'dharma', name: 'Dharma', emoji: '\u2638', jsCall: "setOmSymbol('\u2638',null)"),
+    MandirItem(id: 'bindu', name: 'Bindu', emoji: '\u2727', jsCall: "setOmSymbol('\u2727',null)"),
+    MandirItem(id: 'lotus', name: 'Lotus', emoji: '🪷', jsCall: "setOmSymbol('\u2660',null)"),
+    MandirItem(id: 'diya', name: 'Diya', emoji: '🪔', jsCall: "setOmSymbol('\u2605',null)"),
+  ];
+
+  static const List<MandirItem> ringStyle = [
+    MandirItem(id: 'ring_none', name: 'None', emoji: '∅', jsCall: "setOmRingStyle('none',null)"),
+    MandirItem(id: 'ring_chakra', name: 'Chakra', emoji: '☸', jsCall: "setOmRingStyle('chakra',null)"),
+    MandirItem(id: 'ring_single', name: 'Single', emoji: '⭕', jsCall: "setOmRingStyle('single',null)"),
+    MandirItem(id: 'ring_double', name: 'Double', emoji: '◎', jsCall: "setOmRingStyle('double',null)"),
+    MandirItem(id: 'ring_triple', name: 'Triple', emoji: '◉', jsCall: "setOmRingStyle('triple',null)"),
+    MandirItem(id: 'ring_mandala', name: 'Mandala', emoji: '✿', jsCall: "setOmRingStyle('mandala',null)"),
+    MandirItem(id: 'ring_lotus', name: 'Lotus', emoji: '🪷', jsCall: "setOmRingStyle('lotus',null)"),
+    MandirItem(id: 'ring_cosmic', name: 'Cosmic', emoji: '✦', jsCall: "setOmRingStyle('cosmic',null)"),
+    MandirItem(id: 'ring_galaxy', name: 'Galaxy', emoji: '🌀', jsCall: "setOmRingStyle('galaxy',null)"),
+    MandirItem(id: 'ring_fire', name: 'Fire Ring', emoji: '🔥', jsCall: "setOmRingStyle('fire',null)"),
+    MandirItem(id: 'ring_ripple', name: 'Ripple', emoji: '🌊', jsCall: "setOmRingStyle('ripple',null)"),
+  ];
+
+  static const List<MandirItem> color = [
+    MandirItem(id: 'col_gold', name: 'Gold', emoji: '🟡', jsCall: "setRingColor(212,175,55,null)"),
+    MandirItem(id: 'col_silver', name: 'Silver', emoji: '⚪', jsCall: "setRingColor(192,192,192,null)"),
+    MandirItem(id: 'col_saffron', name: 'Saffron', emoji: '🟠', jsCall: "setRingColor(255,153,51,null)"),
+    MandirItem(id: 'col_teal', name: 'Teal', emoji: '🟢', jsCall: "setRingColor(20,184,166,null)"),
+    MandirItem(id: 'col_purple', name: 'Purple', emoji: '🟣', jsCall: "setRingColor(156,39,176,null)"),
+    MandirItem(id: 'col_rose', name: 'Rose', emoji: '🩷', jsCall: "setRingColor(233,30,99,null)"),
+    MandirItem(id: 'col_emerald', name: 'Emerald', emoji: '💚', jsCall: "setRingColor(16,185,129,null)"),
+    MandirItem(id: 'col_ruby', name: 'Ruby', emoji: '❤️', jsCall: "setRingColor(227,27,35,null)"),
+    MandirItem(id: 'col_sapphire', name: 'Sapphire', emoji: '💙', jsCall: "setRingColor(15,82,186,null)"),
+    MandirItem(id: 'col_amber', name: 'Amber', emoji: '💛', jsCall: "setRingColor(255,191,0,null)"),
+    MandirItem(id: 'col_cyan', name: 'Cyan', emoji: '🩵', jsCall: "setRingColor(0,229,255,null)"),
+    MandirItem(id: 'col_white', name: 'White', emoji: '⬜', jsCall: "setRingColor(255,255,255,null)"),
+  ];
+
+  static const List<MandirItem> glow = [
+    MandirItem(id: 'glow_golden', name: 'Golden Aura', emoji: '✨', jsCall: "setGlowColor(212,175,55,null)"),
+    MandirItem(id: 'glow_pure', name: 'Pure Light', emoji: '💡', jsCall: "setGlowColor(255,255,255,null)"),
+    MandirItem(id: 'glow_saffron', name: 'Saffron', emoji: '🔥', jsCall: "setGlowColor(255,153,51,null)"),
+    MandirItem(id: 'glow_blue', name: 'Divine Blue', emoji: '💎', jsCall: "setGlowColor(79,195,247,null)"),
+    MandirItem(id: 'glow_purple', name: 'Mystic Purple', emoji: '🔮', jsCall: "setGlowColor(186,104,200,null)"),
+    MandirItem(id: 'glow_chakra', name: 'Chakra Aura', emoji: '🌈', jsCall: "setGlowColor(0,0,0,null)"),
+  ];
+
+  static const List<MandirItem> motion = [
+    MandirItem(id: 'anim_gentle', name: 'Gentle', emoji: '🍃', jsCall: "setAnimStyle('gentle',null)"),
+    MandirItem(id: 'anim_pulse', name: 'Pulse', emoji: '💓', jsCall: "setAnimStyle('pulse',null)"),
+    MandirItem(id: 'anim_breathe', name: 'Breathe', emoji: '🌬️', jsCall: "setAnimStyle('breathe',null)"),
+    MandirItem(id: 'anim_meditative', name: 'Meditative', emoji: '🧘', jsCall: "setAnimStyle('meditative',null)"),
+    MandirItem(id: 'anim_energetic', name: 'Energetic', emoji: '⚡', jsCall: "setAnimStyle('energetic',null)"),
+    MandirItem(id: 'anim_stillness', name: 'Stillness', emoji: '🕊️', jsCall: "setAnimStyle('stillness',null)"),
+    MandirItem(id: 'anim_hypnotic', name: 'Hypnotic', emoji: '🌀', jsCall: "setAnimStyle('hypnotic',null)"),
+    MandirItem(id: 'anim_cosmic', name: 'Cosmic', emoji: '🌌', jsCall: "setAnimStyle('cosmic',null)"),
+    MandirItem(id: 'anim_zen', name: 'Zen Mode', emoji: '☯️', jsCall: "setAnimStyle('zen',null)"),
+  ];
+
+  static const List<MandirItem> fx = [
+    MandirItem(id: 'fx_none', name: 'None', emoji: '∅', jsCall: "setSpecialFX('none',null)"),
+    MandirItem(id: 'fx_dust', name: 'Golden Dust', emoji: '✨', jsCall: "toggleDust(null)"),
+    MandirItem(id: 'fx_aurora', name: 'Aurora BG', emoji: '🌌', jsCall: "toggleAurora(null)"),
+    MandirItem(id: 'fx_godrays', name: 'God Rays', emoji: '☀️', jsCall: "toggleGodRays(null)"),
+    MandirItem(id: 'fx_rain', name: 'Rain', emoji: '🌧️', jsCall: "toggleEffect('rain',null)"),
+    MandirItem(id: 'fx_fire_aura', name: 'Fire Aura', emoji: '🔥', jsCall: "setSpecialFX('fire_aura',null)"),
+    MandirItem(id: 'fx_water', name: 'Water Ripple', emoji: '🌊', jsCall: "setSpecialFX('water_ripples',null)"),
+    MandirItem(id: 'fx_divine', name: 'Divine Light', emoji: '💡', jsCall: "setSpecialFX('divine_light',null)"),
+    MandirItem(id: 'fx_cosmic', name: 'Cosmic Swirl', emoji: '🌀', jsCall: "setSpecialFX('cosmic_swirl',null)"),
+    MandirItem(id: 'fx_petals', name: 'Petals', emoji: '🌸', jsCall: "setSpecialFX('floating_petals',null)"),
+  ];
+
+  static const List<MandirItem> decor = [
+    MandirItem(id: 'dec_mandir', name: 'Mandir', emoji: '🛕', jsCall: "toggleObj('mandir')"),
+    MandirItem(id: 'dec_diyas', name: 'Diya', emoji: '🪔', jsCall: "toggleObj('diyas')"),
+    MandirItem(id: 'dec_rangoli', name: 'Rangoli', emoji: '🎨', jsCall: "buy('rangoli','🎨','Rangoli',130)", cost: 130),
+  ];
+
+  /// Deities: same slugs as [deityConfigs] → `assets/images/deities/{id}.webp` in the 3D mandir.
+  static final List<MandirItem> deities = List<MandirItem>.unmodifiable([
+    ...deityConfigs.map(
+      (d) => MandirItem(
+        id: 'deity_${d.id}',
+        name: _shortDeityShopLabel(d.displayName),
+        emoji: d.emoji,
+        jsCall: "setDeityBackground('${d.id}')",
+      ),
+    ),
+    const MandirItem(
+      id: 'deity_none',
+      name: 'Default',
+      emoji: '◻️',
+      jsCall: "setDeityBackground('none')",
+    ),
+  ]);
+
+  static const List<MandirItem> light = [
+    MandirItem(id: 'mood_midday', name: 'Default', emoji: '☀️', jsCall: "mood('midday',null)"),
+    MandirItem(id: 'mood_dawn', name: 'Dawn Puja', emoji: '🌅', jsCall: "mood('dawn',null)"),
+    MandirItem(id: 'mood_golden', name: 'Golden', emoji: '✨', jsCall: "mood('golden',null)"),
+    MandirItem(id: 'mood_dusk', name: 'Dusk', emoji: '🌆', jsCall: "mood('dusk',null)"),
+    MandirItem(id: 'diya_orange', name: 'Orange Flame', emoji: '🪔', jsCall: "setDiya(0xff8c00,0xffcc44,null)"),
+    MandirItem(id: 'diya_yellow', name: 'Yellow Flame', emoji: '🪔', jsCall: "setDiya(0xFFCC00,0xFFE066,null)"),
+    MandirItem(id: 'diya_red', name: 'Red Flame', emoji: '🪔', jsCall: "setDiya(0xcc2200,0xff4422,null)"),
+    MandirItem(id: 'diya_blue', name: 'Blue Flame', emoji: '🪔', jsCall: "setDiya(0x2288cc,0xaaddff,null)"),
+    MandirItem(id: 'diya_pink', name: 'Pink Flame', emoji: '🪔', jsCall: "setDiya(0xcc2288,0xffaacc,null)"),
+    MandirItem(id: 'diya_green', name: 'Green Flame', emoji: '🪔', jsCall: "setDiya(0x22aa44,0xaaffaa,null)"),
+  ];
+
+  static const List<MandirItem> ground = [
+    MandirItem(id: 'ground_marble', name: 'Ashram Marble', emoji: '🏛️', jsCall: "setFloor('marble',null)"),
+    MandirItem(id: 'ground_water', name: 'Holy River', emoji: '🌊', jsCall: "setFloor('water',null)"),
+    MandirItem(id: 'ground_kailash', name: 'Kailash', emoji: '⛰️', jsCall: "setFloor('kailash',null)"),
+    MandirItem(id: 'ground_wood', name: 'Forest', emoji: '🪵', jsCall: "setFloor('wood',null)"),
+    MandirItem(id: 'ground_mud', name: 'Mud', emoji: '🟫', jsCall: "setFloor('mud',null)"),
+    MandirItem(id: 'ground_white', name: 'White', emoji: '⬜', jsCall: "setFloor('white',null)"),
+    MandirItem(id: 'ground_sand', name: 'Sand', emoji: '🟨', jsCall: "setFloor('sand',null)"),
+    MandirItem(id: 'ground_green', name: 'Green', emoji: '🟩', jsCall: "setFloor('green',null)"),
+    MandirItem(id: 'ground_mountain', name: 'Mountain', emoji: '🏔️', jsCall: "setFloor('mountain',null)"),
+    MandirItem(id: 'ground_stone', name: 'Stone', emoji: '🪨', jsCall: "setFloor('stone',null)"),
+    MandirItem(id: 'ground_mosaic', name: 'Mosaic', emoji: '🔶', jsCall: "setFloor('mosaic',null)"),
+  ];
+
+  static List<MandirItem> getItemsForCategory(MandirCategory category) {
+    switch (category) {
+      case MandirCategory.mandir: return mandirView;
+      case MandirCategory.deities: return deities;
+      case MandirCategory.fx: return fx;
+      case MandirCategory.decor: return decor;
+      case MandirCategory.light: return light;
+      case MandirCategory.ground: return ground;
     }
   }
 }
@@ -1259,6 +1544,7 @@ enum CustomizationCategory {
   specialEffects,
   particles,
   deityImages,
+  groundTypes,
 }
 
 extension CustomizationCategoryMeta on CustomizationCategory {
@@ -1274,6 +1560,7 @@ extension CustomizationCategoryMeta on CustomizationCategory {
       case CustomizationCategory.specialEffects: return 'Effects';
       case CustomizationCategory.particles: return 'Particles';
       case CustomizationCategory.deityImages: return 'Deities';
+      case CustomizationCategory.groundTypes: return 'Ground';
     }
   }
 
@@ -1289,6 +1576,7 @@ extension CustomizationCategoryMeta on CustomizationCategory {
       case CustomizationCategory.specialEffects: return '🔥';
       case CustomizationCategory.particles: return '⭐';
       case CustomizationCategory.deityImages: return '🙏';
+      case CustomizationCategory.groundTypes: return '🏔️';
     }
   }
 }

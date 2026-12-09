@@ -1,26 +1,39 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_fonts/google_fonts.dart';
+import '../../../../core/l10n/localized.dart';
+import '../../../../shared/widgets/app_network_image.dart';
+import '../../../profile/presentation/providers/language_provider.dart';
 import '../../data/models/granthalaya_models.dart';
+import '../../data/services/granthalaya_bookmarks_service.dart';
+import '../../data/services/granthalaya_recent_service.dart';
 
 /// Reader for sacred stories from the dedicated sacred_stories table.
 /// Uses the same visual language as StoryReaderScreen but works with SacredStoryModel.
-class SacredStoryReaderScreen extends StatefulWidget {
+class SacredStoryReaderScreen extends ConsumerStatefulWidget {
   final SacredStoryModel story;
   const SacredStoryReaderScreen({super.key, required this.story});
 
   @override
-  State<SacredStoryReaderScreen> createState() =>
+  ConsumerState<SacredStoryReaderScreen> createState() =>
       _SacredStoryReaderScreenState();
 }
 
-class _SacredStoryReaderScreenState extends State<SacredStoryReaderScreen>
+class _SacredStoryReaderScreenState extends ConsumerState<SacredStoryReaderScreen>
     with TickerProviderStateMixin {
   late final PageController _pageController;
   late AnimationController _fadeController;
   late AnimationController _decorController;
 
   int _currentPage = 0;
-  bool _showHindi = false;
+  /// Null = follow [languageProvider]; true/false = mid-read override (AM-61).
+  bool? _overrideHindi;
+  bool _isBookmarked = false;
+  final GranthalayaBookmarksService _bookmarksService =
+      GranthalayaBookmarksService();
+
+  bool get _showHindi =>
+      _overrideHindi ?? (ref.watch(languageProvider) == 'hi');
 
   static const _bg1 = Color(0xFF0D0B08);
   static const _bg2 = Color(0xFF1A1510);
@@ -31,6 +44,8 @@ class _SacredStoryReaderScreenState extends State<SacredStoryReaderScreen>
   @override
   void initState() {
     super.initState();
+    GranthalayaRecentService().recordSacredStoryOpened(widget.story.id);
+    _loadBookmarkState();
     _pageController = PageController();
     _fadeController = AnimationController(
       vsync: this,
@@ -50,18 +65,19 @@ class _SacredStoryReaderScreenState extends State<SacredStoryReaderScreen>
     super.dispose();
   }
 
-  void _goToPage(int index) {
-    if (index < 0 || index >= widget.story.pages.length) return;
-    _fadeController.reset();
-    _decorController.reset();
-    _pageController.animateToPage(
-      index,
-      duration: const Duration(milliseconds: 500),
-      curve: Curves.easeInOutCubic,
-    );
+  void _onPageChanged(int index) {
+    if (index == _currentPage) return;
     setState(() => _currentPage = index);
-    _fadeController.forward();
-    _decorController.forward();
+  }
+
+  Future<void> _loadBookmarkState() async {
+    final b = await _bookmarksService.isSacredStoryBookmarked(widget.story.id);
+    if (mounted) setState(() => _isBookmarked = b);
+  }
+
+  Future<void> _toggleBookmark() async {
+    await _bookmarksService.toggleSacredStoryBookmark(widget.story.id);
+    if (mounted) setState(() => _isBookmarked = !_isBookmarked);
   }
 
   @override
@@ -88,19 +104,17 @@ class _SacredStoryReaderScreenState extends State<SacredStoryReaderScreen>
                     ? Center(
                         child: Text('Story coming soon...',
                             style: GoogleFonts.inter(color: Colors.white38)))
-                    : PageView.builder(
-                        controller: _pageController,
-                        physics: const NeverScrollableScrollPhysics(),
-                        itemCount: pages.length,
-                        onPageChanged: (i) {
-                          setState(() => _currentPage = i);
-                          _fadeController.reset();
-                          _decorController.reset();
-                          _fadeController.forward();
-                          _decorController.forward();
-                        },
-                        itemBuilder: (_, i) =>
-                            _buildPage(pages[i], i),
+                    : InteractiveViewer(
+                        minScale: 0.6,
+                        maxScale: 3.5,
+                        child: PageView.builder(
+                          controller: _pageController,
+                          physics: const PageScrollPhysics(),
+                          itemCount: pages.length,
+                          onPageChanged: _onPageChanged,
+                          itemBuilder: (_, i) =>
+                              _buildPage(pages[i], i),
+                        ),
                       ),
               ),
               _buildBottomNav(pages.length),
@@ -128,18 +142,22 @@ class _SacredStoryReaderScreenState extends State<SacredStoryReaderScreen>
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      widget.story.title,
+                      localized(ref, en: widget.story.title, hi: widget.story.titleHindi)
+                          .toUpperCase(),
                       style: GoogleFonts.crimsonPro(
-                        fontSize: 18,
+                        fontSize: 16,
                         fontWeight: FontWeight.bold,
                         color: _goldLight,
+                        letterSpacing: 0.8,
                       ),
-                      maxLines: 1,
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                     ),
                     if (widget.story.source != null)
                       Text(
-                        '${widget.story.source} • ${widget.story.estimatedMinutes} min',
+                        widget.story.estimatedMinutes > 0
+                            ? '${widget.story.source} • ${widget.story.estimatedMinutes} min'
+                            : widget.story.source!,
                         style: GoogleFonts.inter(
                           fontSize: 11,
                           color: _gold.withValues(alpha: 0.5),
@@ -148,6 +166,14 @@ class _SacredStoryReaderScreenState extends State<SacredStoryReaderScreen>
                       ),
                   ],
                 ),
+              ),
+              IconButton(
+                icon: Icon(
+                  _isBookmarked ? Icons.bookmark : Icons.bookmark_border,
+                  color: _gold,
+                  size: 24,
+                ),
+                onPressed: _toggleBookmark,
               ),
               _buildLanguageToggle(),
             ],
@@ -189,7 +215,7 @@ class _SacredStoryReaderScreenState extends State<SacredStoryReaderScreen>
 
   Widget _langBtn(String label, bool active) {
     return GestureDetector(
-      onTap: () => setState(() => _showHindi = label == 'HI'),
+      onTap: () => setState(() => _overrideHindi = label == 'HI'),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 200),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
@@ -211,36 +237,189 @@ class _SacredStoryReaderScreenState extends State<SacredStoryReaderScreen>
 
   Widget _buildPage(SacredStoryPage page, int index) {
     final text = _showHindi ? page.textHindi : page.textEnglish;
-    final isFinal = page.isFinal || index == widget.story.pages.length - 1;
+    final isFinal = page.isFinal(widget.story.pages.length) || index == widget.story.pages.length - 1;
+    final totalPages = widget.story.pages.length;
+    // Use only this page's image so each page can show its own image (not the same cover on every page)
+    final pageImage = page.imageUrl != null && page.imageUrl!.isNotEmpty ? page.imageUrl : null;
 
     return FadeTransition(
       opacity: CurvedAnimation(parent: _fadeController, curve: Curves.easeIn),
       child: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(horizontal: 20),
         physics: const BouncingScrollPhysics(),
         child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const SizedBox(height: 16),
-            FadeTransition(
-              opacity: CurvedAnimation(
-                  parent: _decorController, curve: Curves.easeInOut),
-              child: _buildOrnament(),
-            ),
-            const SizedBox(height: 16),
-            _buildPageNumber(index),
-            const SizedBox(height: 16),
-            _buildParchmentText(text),
+            // 1. Image section on top: this page's image only, or placeholder if none
+            if (pageImage != null)
+              _buildBlendedImageWithPageBar(pageImage, index, totalPages)
+            else
+              _buildPlaceholderImageSection(index, totalPages),
+            // 2. Story text below (same layout for all pages)
+            _buildStoryTextBlended(text),
             const SizedBox(height: 24),
             if (isFinal) ...[
-              _buildDivider(),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 20),
+                child: _buildDivider(),
+              ),
               const SizedBox(height: 20),
-              if (widget.story.keyTeaching != null) _buildKeyTeaching(),
+              if (widget.story.keyTeaching != null)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  child: _buildKeyTeaching(),
+                ),
               const SizedBox(height: 16),
-              if (widget.story.reflectionPrompt != null) _buildReflection(),
+              if (widget.story.reflectionPrompt != null)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  child: _buildReflection(),
+                ),
               const SizedBox(height: 16),
             ],
             const SizedBox(height: 60),
           ],
+        ),
+      ),
+    );
+  }
+
+  /// Placeholder image section when neither page nor story has an image (keeps layout consistent).
+  Widget _buildPlaceholderImageSection(int index, int totalPages) {
+    return SizedBox(
+      height: 280,
+      width: double.infinity,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Container(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  _gold.withValues(alpha: 0.12),
+                  _bg2,
+                  _bg1,
+                ],
+                stops: const [0.0, 0.5, 1.0],
+              ),
+            ),
+            child: Center(
+              child: Text(
+                'ॐ',
+                style: TextStyle(
+                  fontSize: 72,
+                  color: _gold.withValues(alpha: 0.15),
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+          ),
+          Positioned(
+            left: 20,
+            right: 20,
+            bottom: 16,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              decoration: BoxDecoration(
+                color: _gold.withValues(alpha: 0.25),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: _gold.withValues(alpha: 0.3)),
+              ),
+              child: Text(
+                'PAGE ${index + 1} OF $totalPages',
+                style: GoogleFonts.inter(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  color: _goldLight,
+                  letterSpacing: 2,
+                ),
+                textAlign: TextAlign.center,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Full-bleed image with gradient overlay and "PAGE X OF Y" bar overlaid at bottom (blended look).
+  Widget _buildBlendedImageWithPageBar(String imageUrl, int index, int totalPages) {
+    return SizedBox(
+      height: 280,
+      width: double.infinity,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          AppNetworkImage(
+            imageUrl: imageUrl,
+            fit: BoxFit.cover,
+            cacheFailure: true,
+            fallback: Container(color: _bg2),
+          ),
+          // Gradient overlay so page bar and transition to text blend into image
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: Container(
+              height: 100,
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    Colors.transparent,
+                    _bg1.withValues(alpha: 0.6),
+                    _bg1,
+                  ],
+                  stops: const [0.0, 0.5, 1.0],
+                ),
+              ),
+            ),
+          ),
+          // Page indicator overlaid on bottom of image (dark gold bar)
+          Positioned(
+            left: 20,
+            right: 20,
+            bottom: 16,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              decoration: BoxDecoration(
+                color: _gold.withValues(alpha: 0.25),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: _gold.withValues(alpha: 0.3)),
+              ),
+              child: Text(
+                'PAGE ${index + 1} OF $totalPages',
+                style: GoogleFonts.inter(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  color: _goldLight,
+                  letterSpacing: 2,
+                ),
+                textAlign: TextAlign.center,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Story text directly below image on same dark background (blended).
+  Widget _buildStoryTextBlended(String text) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+      color: _bg1,
+      child: Text(
+        text,
+        style: GoogleFonts.crimsonPro(
+          fontSize: _showHindi ? 19 : 18,
+          height: 1.9,
+          color: const Color(0xFFE8E0D4),
+          letterSpacing: 0.3,
         ),
       ),
     );
@@ -261,7 +440,7 @@ class _SacredStoryReaderScreenState extends State<SacredStoryReaderScreen>
     );
   }
 
-  Widget _buildPageNumber(int index) {
+  Widget _buildPageNumber(int index, int totalPages) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
       decoration: BoxDecoration(
@@ -270,12 +449,46 @@ class _SacredStoryReaderScreenState extends State<SacredStoryReaderScreen>
         ),
       ),
       child: Text(
-        'Page ${index + 1} of ${widget.story.pages.length}',
+        'Page ${index + 1} of $totalPages',
         style: GoogleFonts.inter(
           fontSize: 10,
           fontWeight: FontWeight.w600,
           color: _gold.withValues(alpha: 0.4),
           letterSpacing: 2,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildImageTop(String url) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 20),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(16),
+        child: AppNetworkImage(
+          imageUrl: url,
+          height: 180,
+          width: double.infinity,
+          fit: BoxFit.cover,
+          cacheFailure: true,
+          fallback: const SizedBox.shrink(),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFullBleedImage(String url) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 20),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(12),
+        child: AppNetworkImage(
+          imageUrl: url,
+          height: 220,
+          width: double.infinity,
+          fit: BoxFit.cover,
+          cacheFailure: true,
+          fallback: const SizedBox.shrink(),
         ),
       ),
     );
@@ -415,7 +628,7 @@ class _SacredStoryReaderScreenState extends State<SacredStoryReaderScreen>
 
   Widget _buildBottomNav(int totalPages) {
     return Container(
-      padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
+      padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 20),
       decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topCenter,
@@ -426,65 +639,13 @@ class _SacredStoryReaderScreenState extends State<SacredStoryReaderScreen>
           ],
         ),
       ),
-      child: Row(
-        children: [
-          _navButton(Icons.arrow_back_ios_new, 'Previous',
-              _currentPage > 0 ? () => _goToPage(_currentPage - 1) : null),
-          Expanded(
-            child: Center(
-              child: Text(
-                '${_currentPage + 1} / $totalPages',
-                style: GoogleFonts.inter(
-                  fontSize: 13,
-                  color: _gold.withValues(alpha: 0.5),
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-          ),
-          _navButton(
-            Icons.arrow_forward_ios,
-            _currentPage < totalPages - 1 ? 'Next' : 'Finish',
-            _currentPage < totalPages - 1
-                ? () => _goToPage(_currentPage + 1)
-                : () => Navigator.pop(context),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _navButton(IconData icon, String label, VoidCallback? onTap) {
-    final enabled = onTap != null;
-    return GestureDetector(
-      onTap: onTap,
-      child: AnimatedOpacity(
-        duration: const Duration(milliseconds: 200),
-        opacity: enabled ? 1.0 : 0.3,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-          decoration: BoxDecoration(
-            color: _gold.withValues(alpha: enabled ? 0.1 : 0.03),
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-                color: _gold.withValues(alpha: enabled ? 0.15 : 0.05)),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (label == 'Previous') Icon(icon, size: 14, color: _gold),
-              if (label == 'Previous') const SizedBox(width: 6),
-              Text(
-                label,
-                style: GoogleFonts.inter(
-                  fontSize: 13,
-                  color: _gold,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              if (label != 'Previous') const SizedBox(width: 6),
-              if (label != 'Previous') Icon(icon, size: 14, color: _gold),
-            ],
+      child: Center(
+        child: Text(
+          '${_currentPage + 1} / $totalPages',
+          style: GoogleFonts.inter(
+            fontSize: 13,
+            color: _gold.withValues(alpha: 0.9),
+            fontWeight: FontWeight.w600,
           ),
         ),
       ),

@@ -1,24 +1,30 @@
 import 'dart:async';
 
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_crashlytics/firebase_crashlytics.dart';
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_fonts/google_fonts.dart';
 
+import '../../../../core/l10n/app_strings.dart';
+import '../../../../core/services/app_session_reset.dart';
 import '../../../../core/services/supabase_service.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/utils/app_router.dart';
 import '../../../../core/utils/sound_manager.dart';
-import '../../../../shared/services/coin_service.dart';
 import '../../../../shared/services/premium_service.dart';
+import '../../../../shared/widgets/pro_gradient_badge.dart';
 import '../../../ashram/data/models/user_spiritual_progress_model.dart';
 import '../../../ashram/data/repositories/spiritual_progress_repository.dart';
-import '../../../ashram/data/repositories/achievement_repository.dart';
-import '../../../ashram/data/models/achievement_model.dart';
-import '../../../ashram/presentation/widgets/streak_stats_card.dart';
 import '../../../subscription/presentation/screens/paywall_screen.dart';
-import '../../../subscription/presentation/screens/customer_center_screen.dart';
+import '../providers/language_provider.dart';
 import '../widgets/bookmarked_section.dart';
 import 'language_settings_screen.dart';
+import 'about_screen.dart';
+import 'edit_profile_screen.dart';
+import '../../../../core/services/compressed_image_cache.dart';
+import '../../../sanctuary/data/services/sanctuary_customization_service.dart';
 
 class ProfileScreen extends ConsumerStatefulWidget {
   const ProfileScreen({super.key});
@@ -29,40 +35,38 @@ class ProfileScreen extends ConsumerStatefulWidget {
 
 class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   final SoundManager _soundManager = SoundManager();
-  final CoinService _coinService = CoinService();
   final SpiritualProgressRepository _progressRepository = SpiritualProgressRepository();
-  final AchievementRepository _achievementRepository = AchievementRepository();
-  
+
   bool _isSoundEnabled = true;
   double _soundVolume = 0.5;
-  
+
   UserSpiritualProgress? _progress;
-  List<UserAchievement> _recentAchievements = [];
-  int _totalAchievements = 0;
-  int _unlockedAchievements = 0;
   bool _isPremium = false;
   bool _isLoading = true;
-  
-  StreamSubscription<int>? _coinSubscription;
+  bool _isClearingCache = false;
+  int _avatarCacheBuster = 0;
+
+  StreamSubscription<bool>? _premiumSubscription;
 
   @override
   void initState() {
     super.initState();
     _loadSoundSettings();
     _loadUserData();
-    _coinSubscription = _coinService.coinStream.listen((_) {
-      if (mounted) setState(() {});
+    _premiumSubscription = PremiumService.instance.premiumStatusStream.listen((v) {
+      if (mounted) setState(() => _isPremium = v);
     });
   }
 
   @override
   void dispose() {
-    _coinSubscription?.cancel();
+    _premiumSubscription?.cancel();
     super.dispose();
   }
 
   Future<void> _loadSoundSettings() async {
     try {
+      await _soundManager.initialize();
       if (mounted) {
         setState(() {
           _isSoundEnabled = !_soundManager.isMuted;
@@ -72,27 +76,61 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     } catch (_) {}
   }
 
+  Future<void> _setBackgroundSoundEnabled(bool enabled) async {
+    await _soundManager.setBackgroundSoundEnabled(enabled);
+    if (mounted) {
+      setState(() {
+        _isSoundEnabled = !_soundManager.isMuted;
+        _soundVolume = _soundManager.volume;
+      });
+    }
+  }
+
+  Future<void> _clearImageCache() async {
+    if (_isClearingCache) return;
+    setState(() => _isClearingCache = true);
+    try {
+      await CompressedImageCache.instance.clearCache();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Image cache cleared. Storage freed.',
+              style: GoogleFonts.poppins(fontSize: 13),
+            ),
+            backgroundColor: AppColors.cardDark,
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Failed to clear cache: $e', style: GoogleFonts.poppins(fontSize: 13)),
+            backgroundColor: Colors.red.shade900,
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isClearingCache = false);
+    }
+  }
+
   Future<void> _loadUserData() async {
     setState(() => _isLoading = true);
-    
+
     try {
       // Load spiritual progress
       final progress = await _progressRepository.getProgress();
-      
-      // Load achievements
-      final allAchievements = await _achievementRepository.getAllAchievements();
-      final userAchievements = await _achievementRepository.getUserAchievements();
-      final recentUnlocks = await _achievementRepository.getRecentUnlocks();
-      
+
       // Check premium status
       final isPremium = await PremiumService.instance.isPremium;
-      
+
       if (mounted) {
         setState(() {
           _progress = progress;
-          _totalAchievements = allAchievements.length;
-          _unlockedAchievements = userAchievements.length;
-          _recentAchievements = recentUnlocks.take(3).toList();
           _isPremium = isPremium;
           _isLoading = false;
         });
@@ -105,16 +143,22 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     }
   }
 
-  Future<void> _toggleSound() async {
-    await _soundManager.toggleMute();
-    setState(() {
-      _isSoundEnabled = !_soundManager.isMuted;
-    });
-  }
-
   Future<void> _updateVolume(double value) async {
     setState(() => _soundVolume = value);
     await _soundManager.setVolume(value);
+  }
+
+  Future<void> _openUserProfileDetails() async {
+    if (SupabaseService().currentUserId == null) return;
+    final updated = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => const EditProfileScreen(),
+      ),
+    );
+    if (updated == true && mounted) {
+      setState(() => _avatarCacheBuster = DateTime.now().millisecondsSinceEpoch);
+      _loadUserData();
+    }
   }
 
   String? get _userName {
@@ -145,6 +189,9 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                 onRefresh: _loadUserData,
                 color: AppColors.primaryOrange,
                 child: CustomScrollView(
+                  physics: const AlwaysScrollableScrollPhysics(
+                    parent: ClampingScrollPhysics(),
+                  ),
                   slivers: [
                     // Custom App Bar
                     SliverToBoxAdapter(
@@ -158,31 +205,19 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                         child: _buildProfileCard(),
                       ),
                     ),
-                    
-                    // Streak Stats Card
-                    SliverToBoxAdapter(
-                      child: Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: StreakStatsCard(progress: _progress),
-                      ),
-                    ),
-                    
-                    // Coins and Premium Section
+
+                    SliverToBoxAdapter(child: const SizedBox(height: 20)),
+
+                    // Pro / subscription (same gradient language as Granthalaya gates)
                     SliverToBoxAdapter(
                       child: Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 16),
-                        child: _buildCoinsAndPremiumSection(),
+                        child: _buildPremiumSection(),
                       ),
                     ),
-                    
-                    // Achievements Section
-                    SliverToBoxAdapter(
-                      child: Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: _buildAchievementsSection(),
-                      ),
-                    ),
-                    
+
+                    SliverToBoxAdapter(child: const SizedBox(height: 16)),
+
                     // Bookmarked Section
                     const SliverToBoxAdapter(
                       child: Padding(
@@ -206,9 +241,17 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                         child: _buildSignOutButton(),
                       ),
                     ),
-                    
+
+                    // Delete Account — Apple requires in-app account
+                    // deletion; a guest with no account has nothing to
+                    // delete, so this only shows when signed in.
+                    if (SupabaseService().currentUserId != null)
+                      SliverToBoxAdapter(
+                        child: Center(child: _buildDeleteAccountButton()),
+                      ),
+
                     const SliverToBoxAdapter(
-                      child: SizedBox(height: 100),
+                      child: SizedBox(height: 24),
                     ),
                   ],
                 ),
@@ -218,33 +261,69 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   }
 
   Widget _buildHeader() {
+    final lang = ref.watch(languageProvider);
+    final title = AppStrings.get('profile', lang);
+    final loggedIn = SupabaseService().currentUserId != null;
+
     return Padding(
       padding: const EdgeInsets.all(16),
       child: Row(
         children: [
-          Text(
-            'Profile',
-            style: GoogleFonts.cormorantGaramond(
-              color: Colors.white,
-              fontSize: 28,
-              fontWeight: FontWeight.bold,
+          if (loggedIn)
+            Material(
+              color: Colors.transparent,
+              child: InkWell(
+                onTap: _openUserProfileDetails,
+                borderRadius: BorderRadius.circular(8),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 4),
+                  child: Text(
+                    title,
+                    style: GoogleFonts.cormorantGaramond(
+                      color: Colors.white,
+                      fontSize: 28,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ),
+            )
+          else
+            Text(
+              title,
+              style: GoogleFonts.cormorantGaramond(
+                color: Colors.white,
+                fontSize: 28,
+                fontWeight: FontWeight.bold,
+              ),
             ),
-          ),
           const Spacer(),
-          // Dev settings (only in debug)
-          IconButton(
-            onPressed: () {
-              Navigator.pushNamed(context, AppRouter.subscriptionDevSettings);
-            },
-            icon: const Icon(Icons.developer_mode, color: Colors.white38, size: 20),
-          ),
+          if (kDebugMode) ...[
+            IconButton(
+              tooltip: 'AM-19 Crashlytics test — remove after console confirm',
+              onPressed: () async {
+                if (Firebase.apps.isEmpty) return;
+                await FirebaseCrashlytics.instance
+                    .setCrashlyticsCollectionEnabled(true);
+                FirebaseCrashlytics.instance.crash();
+              },
+              icon: const Icon(Icons.bug_report, color: Colors.white38, size: 20),
+            ),
+            IconButton(
+              onPressed: () {
+                Navigator.pushNamed(context, AppRouter.subscriptionDevSettings);
+              },
+              icon: const Icon(Icons.developer_mode, color: Colors.white38, size: 20),
+            ),
+          ],
         ],
       ),
     );
   }
 
   Widget _buildProfileCard() {
-    return Container(
+    final loggedIn = SupabaseService().currentUserId != null;
+    final card = Container(
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
         gradient: LinearGradient(
@@ -260,7 +339,6 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
       ),
       child: Row(
         children: [
-          // Avatar
           Stack(
             children: [
               Container(
@@ -285,14 +363,13 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                 child: _userAvatar != null
                     ? ClipOval(
                         child: Image.network(
-                          _userAvatar!,
+                          '$_userAvatar${_avatarCacheBuster > 0 ? '?v=$_avatarCacheBuster' : ''}',
                           fit: BoxFit.cover,
                           errorBuilder: (_, __, ___) => _buildAvatarPlaceholder(),
                         ),
                       )
                     : _buildAvatarPlaceholder(),
               ),
-              // Premium badge
               if (_isPremium)
                 Positioned(
                   bottom: 0,
@@ -300,18 +377,18 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                   child: Container(
                     padding: const EdgeInsets.all(4),
                     decoration: BoxDecoration(
-                      color: Colors.amber,
+                      gradient: const LinearGradient(
+                        colors: [AppColors.primaryOrange, AppColors.deepPurple],
+                      ),
                       shape: BoxShape.circle,
                       border: Border.all(color: AppColors.backgroundDark, width: 2),
                     ),
-                    child: const Icon(Icons.star, color: Colors.white, size: 12),
+                    child: const Icon(Icons.workspace_premium_rounded, color: Colors.white, size: 12),
                   ),
                 ),
             ],
           ),
           const SizedBox(width: 16),
-          
-          // User info
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -354,38 +431,31 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                     ),
                     if (_isPremium) ...[
                       const SizedBox(width: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                        decoration: BoxDecoration(
-                          gradient: const LinearGradient(
-                            colors: [Colors.amber, Colors.orange],
-                          ),
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Text(
-                          'PRO',
-                          style: GoogleFonts.poppins(
-                            color: Colors.white,
-                            fontSize: 10,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ),
+                      const ProGradientLabel(fontSize: 11),
                     ],
                   ],
                 ),
               ],
             ),
           ),
-          
-          // Edit button
-          IconButton(
-            onPressed: () {
-              // TODO: Edit profile
-            },
-            icon: const Icon(Icons.edit_outlined, color: Colors.white54),
-          ),
+          if (loggedIn)
+            Icon(
+              Icons.chevron_right_rounded,
+              color: Colors.white.withOpacity(0.35),
+              size: 28,
+            ),
         ],
+      ),
+    );
+
+    if (!loggedIn) return card;
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: _openUserProfileDetails,
+        borderRadius: BorderRadius.circular(20),
+        child: card,
       ),
     );
   }
@@ -403,250 +473,95 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     );
   }
 
-  Widget _buildCoinsAndPremiumSection() {
-    return Row(
-      children: [
-        // Coins card
-        Expanded(
-          child: Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: Colors.white.withOpacity(0.05),
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: Colors.white.withOpacity(0.1)),
-            ),
-            child: Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: Colors.amber.withOpacity(0.2),
-                    shape: BoxShape.circle,
-                  ),
-                  child: const Icon(
-                    Icons.monetization_on,
-                    color: Colors.amber,
-                    size: 24,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '${_coinService.currentBalance}',
-                      style: GoogleFonts.poppins(
-                        color: Colors.white,
-                        fontSize: 20,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    Text(
-                      'Coins',
-                      style: GoogleFonts.poppins(
-                        color: Colors.white54,
-                        fontSize: 11,
-                      ),
-                    ),
-                  ],
-                ),
+  Widget _buildPremiumSection() {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: () {
+          PaywallScreen.showRevenueCatPaywallOrCustom(context).then((result) {
+            if (result == true) {
+              _loadUserData();
+            }
+          });
+        },
+        borderRadius: BorderRadius.circular(16),
+        child: Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 18),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [
+                AppColors.primaryOrange.withValues(alpha: 0.2),
+                AppColors.deepPurple.withValues(alpha: 0.16),
               ],
             ),
-          ),
-        ),
-        const SizedBox(width: 12),
-        
-        // Premium/Subscription card
-        Expanded(
-          child: GestureDetector(
-            onTap: () {
-              if (_isPremium) {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const CustomerCenterScreen()),
-                );
-              } else {
-                PaywallScreen.showAsBottomSheet(context).then((result) {
-                  if (result == true) {
-                    _loadUserData();
-                  }
-                });
-              }
-            },
-            child: Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                gradient: _isPremium
-                    ? LinearGradient(
-                        colors: [
-                          Colors.amber.withOpacity(0.2),
-                          Colors.orange.withOpacity(0.1),
-                        ],
-                      )
-                    : null,
-                color: _isPremium ? null : Colors.white.withOpacity(0.05),
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(
-                  color: _isPremium
-                      ? Colors.amber.withOpacity(0.3)
-                      : Colors.white.withOpacity(0.1),
-                ),
+            border: Border.all(
+              width: 1.5,
+              color: AppColors.primaryOrange.withValues(alpha: 0.38),
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: AppColors.deepPurple.withValues(alpha: 0.12),
+                blurRadius: 18,
+                offset: const Offset(0, 8),
               ),
-              child: Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: _isPremium
-                          ? Colors.amber.withOpacity(0.2)
-                          : AppColors.primaryOrange.withOpacity(0.2),
-                      shape: BoxShape.circle,
-                    ),
-                    child: Icon(
-                      _isPremium ? Icons.star : Icons.workspace_premium,
-                      color: _isPremium ? Colors.amber : AppColors.primaryOrange,
-                      size: 24,
-                    ),
+            ],
+          ),
+          child: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: AppColors.primaryOrange.withValues(alpha: 0.45),
                   ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                ),
+                child: const ProGradientPremiumIcon(size: 26),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
                       children: [
+                        const ProGradientLabel(fontSize: 17),
                         Text(
-                          _isPremium ? 'Pro' : 'Upgrade',
+                          _isPremium ? ' · Active' : ' · Plans',
                           style: GoogleFonts.poppins(
-                            color: Colors.white,
-                            fontSize: 16,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        Text(
-                          _isPremium ? 'Manage' : 'Get Pro',
-                          style: GoogleFonts.poppins(
-                            color: _isPremium ? Colors.amber : AppColors.primaryOrange,
-                            fontSize: 11,
+                            color: Colors.white.withValues(alpha: 0.72),
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
                           ),
                         ),
                       ],
                     ),
-                  ),
-                  const Icon(
-                    Icons.chevron_right,
-                    color: Colors.white38,
-                    size: 20,
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildAchievementsSection() {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: Colors.white.withOpacity(0.05),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.white.withOpacity(0.1)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                'Achievements',
-                style: GoogleFonts.poppins(
-                  color: Colors.white,
-                  fontSize: 16,
-                  fontWeight: FontWeight.w600,
+                    const SizedBox(height: 4),
+                    Text(
+                      _isPremium
+                          ? 'Manage subscription, restore purchases, or redeem offers'
+                          : 'Upgrade for Mandir, Granthalaya, journeys & more',
+                      style: GoogleFonts.poppins(
+                        color: Colors.white.withValues(alpha: 0.55),
+                        fontSize: 12,
+                        height: 1.35,
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(
-                  color: AppColors.primaryOrange.withOpacity(0.2),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Text(
-                  '$_unlockedAchievements / $_totalAchievements',
-                  style: GoogleFonts.poppins(
-                    color: AppColors.primaryOrange,
-                    fontSize: 12,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
+              Icon(
+                Icons.chevron_right_rounded,
+                color: AppColors.primaryOrange.withValues(alpha: 0.85),
+                size: 24,
               ),
             ],
           ),
-          const SizedBox(height: 12),
-          
-          // Progress bar
-          ClipRRect(
-            borderRadius: BorderRadius.circular(4),
-            child: LinearProgressIndicator(
-              value: _totalAchievements > 0 
-                  ? _unlockedAchievements / _totalAchievements 
-                  : 0,
-              backgroundColor: Colors.white.withOpacity(0.1),
-              valueColor: const AlwaysStoppedAnimation<Color>(AppColors.primaryOrange),
-              minHeight: 6,
-            ),
-          ),
-          
-          // Recent achievements
-          if (_recentAchievements.isNotEmpty) ...[
-            const SizedBox(height: 16),
-            Text(
-              'Recent Unlocks',
-              style: GoogleFonts.poppins(
-                color: Colors.white70,
-                fontSize: 12,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: _recentAchievements.map((ua) {
-                return Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: _getBadgeColor(ua.achievement?.badgeColor).withOpacity(0.2),
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(
-                      color: _getBadgeColor(ua.achievement?.badgeColor).withOpacity(0.3),
-                    ),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        _getAchievementIcon(ua.achievement?.iconName),
-                        color: _getBadgeColor(ua.achievement?.badgeColor),
-                        size: 14,
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        ua.achievement?.title ?? 'Achievement',
-                        style: GoogleFonts.poppins(
-                          color: Colors.white,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ],
-                  ),
-                );
-              }).toList(),
-            ),
-          ],
-        ],
+        ),
       ),
     );
   }
@@ -656,7 +571,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          'Settings',
+          AppStrings.get('settings', ref.watch(languageProvider)),
           style: GoogleFonts.poppins(
             color: Colors.white70,
             fontSize: 12,
@@ -680,7 +595,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                 title: 'Background Sound',
                 trailing: Switch(
                   value: _isSoundEnabled,
-                  onChanged: (_) => _toggleSound(),
+                  onChanged: _setBackgroundSoundEnabled,
                   activeTrackColor: AppColors.primaryOrange.withOpacity(0.5),
                   activeThumbColor: AppColors.primaryOrange,
                 ),
@@ -716,7 +631,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
               
               _buildSettingsTile(
                 icon: Icons.notifications_outlined,
-                title: 'Notifications',
+                title: AppStrings.get('notifications', ref.watch(languageProvider)),
                 onTap: () => Navigator.pushNamed(context, AppRouter.notificationsSettings),
               ),
               
@@ -724,7 +639,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
               
               _buildSettingsTile(
                 icon: Icons.language,
-                title: 'Language',
+                title: AppStrings.get('language', ref.watch(languageProvider)),
                 onTap: () => Navigator.push(
                   context,
                   MaterialPageRoute(builder: (_) => const LanguageSettingsScreen()),
@@ -732,24 +647,57 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
               ),
               
               const Divider(color: Colors.white12, height: 1),
-              
+              if (kDebugMode) ...[
+                _buildSettingsTile(
+                  icon: Icons.cleaning_services_outlined,
+                  title: 'Clear image cache',
+                  subtitle: 'Compressed cache (~1024px per image)',
+                  trailing: _isClearingCache
+                      ? const SizedBox(
+                          width: 24,
+                          height: 24,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white54),
+                        )
+                      : const Icon(Icons.chevron_right, color: Colors.white38),
+                  onTap: _isClearingCache ? null : _clearImageCache,
+                ),
+                const Divider(color: Colors.white12, height: 1),
+                _buildSettingsTile(
+                  icon: Icons.refresh_rounded,
+                  title: 'Reset Aangan to Default',
+                  subtitle: 'Restore Aangan customization to default',
+                  onTap: () async {
+                    await SanctuaryCustomizationService().resetToDefault();
+                    if (mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Aangan reset to default'),
+                          behavior: SnackBarBehavior.floating,
+                        ),
+                      );
+                    }
+                  },
+                ),
+                const Divider(color: Colors.white12, height: 1),
+              ],
+              _buildSettingsTile(
+                icon: Icons.article_outlined,
+                title: 'Terms of Service',
+                onTap: () => Navigator.pushNamed(context, AppRouter.termsOfService),
+              ),
+              const Divider(color: Colors.white12, height: 1),
+              _buildSettingsTile(
+                icon: Icons.privacy_tip_outlined,
+                title: 'Privacy Policy',
+                onTap: () => Navigator.pushNamed(context, AppRouter.privacyPolicy),
+              ),
+              const Divider(color: Colors.white12, height: 1),
               _buildSettingsTile(
                 icon: Icons.info_outline,
-                title: 'About',
-                onTap: () {
-                  // TODO: Show about dialog
-                },
-              ),
-
-              const Divider(color: Colors.white12, height: 1),
-
-              // DEV: Test onboarding
-              _buildSettingsTile(
-                icon: Icons.play_circle_outline,
-                title: 'Test Onboarding',
-                onTap: () {
-                  Navigator.pushNamed(context, AppRouter.spiritualOnboarding);
-                },
+                title: ref.watch(languageProvider) == 'hi' ? 'ऐप के बारे में' : 'About',
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(builder: (_) => const AboutScreen()),
+                ),
               ),
             ],
           ),
@@ -761,6 +709,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   Widget _buildSettingsTile({
     required IconData icon,
     required String title,
+    String? subtitle,
     VoidCallback? onTap,
     Widget? trailing,
   }) {
@@ -773,12 +722,28 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
             Icon(icon, color: Colors.white54, size: 22),
             const SizedBox(width: 16),
             Expanded(
-              child: Text(
-                title,
-                style: GoogleFonts.poppins(
-                  color: Colors.white,
-                  fontSize: 15,
-                ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    title,
+                    style: GoogleFonts.poppins(
+                      color: Colors.white,
+                      fontSize: 15,
+                    ),
+                  ),
+                  if (subtitle != null) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      style: GoogleFonts.poppins(
+                        color: Colors.white54,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
+                ],
               ),
             ),
             trailing ?? const Icon(Icons.chevron_right, color: Colors.white38),
@@ -823,6 +788,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
         );
         
         if (confirmed == true) {
+          await AppSessionReset.onSignOut();
           await SupabaseService().client?.auth.signOut();
           if (mounted) {
             Navigator.pushNamedAndRemoveUntil(
@@ -834,10 +800,252 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
         }
       },
       child: Text(
-        'Sign Out',
+        AppStrings.get('sign_out', ref.watch(languageProvider)),
         style: GoogleFonts.poppins(
           color: Colors.red.withOpacity(0.8),
           fontSize: 14,
+        ),
+      ),
+    );
+  }
+
+  /// L06: in-app account deletion (required by Apple's account-deletion
+  /// guideline for apps that support account creation). Requires the user
+  /// to type DELETE to confirm — deliberately more friction than sign-out —
+  /// and is explicit that this does not cancel any App Store subscription,
+  /// since deleting the account cannot reach into Apple's billing system.
+  Widget _buildDeleteAccountButton() {
+    return TextButton(
+      onPressed: _showDeleteAccountDialog,
+      child: Text(
+        'Delete Account',
+        style: GoogleFonts.poppins(
+          color: Colors.red.withOpacity(0.5),
+          fontSize: 12,
+          decoration: TextDecoration.underline,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showDeleteAccountDialog() async {
+    final confirmController = TextEditingController();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) {
+          final canDelete =
+              confirmController.text.trim().toUpperCase() == 'DELETE';
+          return AlertDialog(
+            backgroundColor: AppColors.cardDark,
+            title: Text(
+              'Delete Account',
+              style: GoogleFonts.poppins(color: Colors.white),
+            ),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'This permanently deletes your account and all associated '
+                  'data — journeys, progress, notes and bookmarks. This '
+                  'cannot be undone.',
+                  style: GoogleFonts.poppins(color: Colors.white70, fontSize: 13),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'This does not cancel an active subscription. Cancel it '
+                  'separately in iPhone Settings → your name → Subscriptions, '
+                  'or it will keep renewing.',
+                  style: GoogleFonts.poppins(
+                    color: Colors.amber.shade200,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  'Type DELETE to confirm.',
+                  style: GoogleFonts.poppins(color: Colors.white54, fontSize: 12),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: confirmController,
+                  autofocus: true,
+                  style: GoogleFonts.poppins(color: Colors.white),
+                  decoration: const InputDecoration(
+                    isDense: true,
+                    border: OutlineInputBorder(),
+                  ),
+                  onChanged: (_) => setDialogState(() {}),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: Text(
+                  'Cancel',
+                  style: GoogleFonts.poppins(color: Colors.white54),
+                ),
+              ),
+              TextButton(
+                onPressed: canDelete
+                    ? () => Navigator.pop(dialogContext, true)
+                    : null,
+                child: Text(
+                  'Delete Account',
+                  style: GoogleFonts.poppins(
+                    color: canDelete ? Colors.red : Colors.white24,
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    confirmController.dispose();
+
+    if (confirmed == true) {
+      await _deleteAccount();
+    }
+  }
+
+  /// Pending requests are durable: the background worker can finish even
+  /// after this device signs out or the Auth account has been removed.
+  Future<void> _deleteAccount({bool isRetry = false}) async {
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const Center(child: CircularProgressIndicator()),
+    );
+
+    final result = await SupabaseService().deleteAccount();
+
+    if (!mounted) return;
+    Navigator.of(context, rootNavigator: true).pop(); // close the spinner
+
+    if (result.errorCode == 'apple_reauthentication_required') {
+      final confirm = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Confirm with Apple'),
+          content: const Text('Confirm your Apple account so we can disconnect '
+              'Sign in with Apple when deleting your account. Your data has not been deleted yet.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Cancel')),
+            TextButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('Continue')),
+          ],
+        ),
+      );
+      if (confirm != true || !mounted) return;
+      final ready = await SupabaseService().prepareAppleAccountDeletion();
+      if (!mounted) return;
+      if (ready) {
+        await _deleteAccount(isRetry: true);
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Apple confirmation could not be completed. Use the Apple account linked here and try again.'),
+        ));
+      }
+      return;
+    }
+
+    if (result.success) {
+      if (result.pending) {
+        await showDialog<void>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            title: const Text('Deletion requested'),
+            content: const Text('Your app data has been removed. We are finishing '
+                'account removal and disconnecting any linked Apple sign-in. '
+                'This will continue after you sign out.'),
+            actions: [TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('OK'))],
+          ),
+        );
+        if (!mounted) return;
+      }
+      await AppSessionReset.onSignOut();
+      await SupabaseService().clearDeletedAccountSession();
+      if (!mounted) return;
+      Navigator.pushNamedAndRemoveUntil(
+        context,
+        AppRouter.login,
+        (route) => false,
+      );
+      return;
+    }
+
+    if (result.partial) {
+      // Your data is already gone server-side; only removing the account
+      // itself failed. Retrying the same call is safe and usually enough —
+      // offer that first rather than pushing the user straight to support.
+      final retry = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          backgroundColor: AppColors.cardDark,
+          title: Text(
+            'Almost done',
+            style: GoogleFonts.poppins(color: Colors.white),
+          ),
+          content: Text(
+            isRetry
+                ? 'Still could not finish removing the account, though your '
+                    'data is deleted. You can try again, or stop here and '
+                    'contact support — your data will not come back either way.'
+                : 'Your data was deleted, but we could not fully remove the '
+                    'account yet. This is usually temporary — try again?',
+            style: GoogleFonts.poppins(color: Colors.white70, fontSize: 13),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: Text(
+                'Stop here',
+                style: GoogleFonts.poppins(color: Colors.white54),
+              ),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: Text(
+                'Try again',
+                style: GoogleFonts.poppins(color: Colors.red),
+              ),
+            ),
+          ],
+        ),
+      );
+      if (!mounted) return;
+      if (retry == true) {
+        await _deleteAccount(isRetry: true);
+        return;
+      }
+      // The account technically still exists but its data does not — there
+      // is nothing usable left locally either way, so still sign out.
+      await AppSessionReset.onSignOut();
+      await SupabaseService().clearDeletedAccountSession();
+      if (!mounted) return;
+      Navigator.pushNamedAndRemoveUntil(
+        context,
+        AppRouter.login,
+        (route) => false,
+      );
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Your data was deleted. Contact support to finish removing the account.',
+          ),
+        ),
+      );
+      return;
+    }
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Could not delete your account (${result.errorCode ?? 'unknown error'}). '
+          'Please try again or contact support.',
         ),
       ),
     );
@@ -850,41 +1058,4 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     return Colors.green;
   }
 
-  Color _getBadgeColor(BadgeColor? badgeColor) {
-    switch (badgeColor) {
-      case BadgeColor.bronze:
-        return const Color(0xFFCD7F32);
-      case BadgeColor.silver:
-        return Colors.grey.shade400;
-      case BadgeColor.gold:
-        return Colors.amber;
-      case BadgeColor.purple:
-        return Colors.purpleAccent;
-      case BadgeColor.diamond:
-        return Colors.cyanAccent;
-      default:
-        return Colors.grey;
-    }
-  }
-
-  IconData _getAchievementIcon(String? iconName) {
-    switch (iconName) {
-      case 'local_fire_department':
-        return Icons.local_fire_department;
-      case 'check_circle':
-        return Icons.check_circle;
-      case 'menu_book':
-        return Icons.menu_book;
-      case 'self_improvement':
-        return Icons.self_improvement;
-      case 'volunteer_activism':
-        return Icons.volunteer_activism;
-      case 'emoji_events':
-        return Icons.emoji_events;
-      case 'star':
-        return Icons.star;
-      default:
-        return Icons.emoji_events;
-    }
-  }
 }

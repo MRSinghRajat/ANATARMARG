@@ -53,7 +53,7 @@ class SubscriptionPlan {
       period: _getPeriodString(package),
       savings: _getSavings(type),
       isBestValue: type == SubscriptionPlanType.yearly,
-      isMostPopular: type == SubscriptionPlanType.monthly,
+      isMostPopular: type == SubscriptionPlanType.yearly,
       package: package,
     );
   }
@@ -160,7 +160,7 @@ class SubscriptionStatus {
     if (entitlement.expirationDate != null) {
       expDate = DateTime.tryParse(entitlement.expirationDate!);
     }
-    purchDate = DateTime.tryParse(entitlement.latestPurchaseDate!);
+    purchDate = DateTime.tryParse(entitlement.latestPurchaseDate);
   
     return SubscriptionStatus(
       isActive: entitlement.isActive,
@@ -194,33 +194,28 @@ class PremiumFeatures {
   static const List<PremiumFeature> features = [
     PremiumFeature(
       icon: '📚',
-      title: 'Unlimited Access',
-      description: 'Access all books, chapters, and verses',
+      title: 'Premium Books & Stories',
+      description: 'Unlock exclusive books, sacred stories, and skip-ahead chapter access',
     ),
     PremiumFeature(
-      icon: '🧘',
-      title: 'Ad-Free Experience',
-      description: 'Enjoy uninterrupted spiritual practice',
+      icon: '✨',
+      title: 'AI Commentary on Every Verse',
+      description: 'Get detailed explanations of every shloka and verse',
     ),
     PremiumFeature(
-      icon: '💬',
-      title: 'Unlimited AI Chat',
-      description: 'Ask unlimited questions to spiritual AI',
+      icon: '🪷',
+      title: 'Premium Journeys',
+      description: 'Walk Garbh Sanskar and other Pro life-stage paths',
     ),
     PremiumFeature(
       icon: '🎨',
       title: 'Exclusive Customizations',
-      description: 'Unlock all sanctuary themes and items',
+      description: 'Sacred and festival looks for Aangan, plus exclusive deity images',
     ),
     PremiumFeature(
-      icon: '📖',
-      title: 'Offline Reading',
-      description: 'Download content for offline access',
-    ),
-    PremiumFeature(
-      icon: '🔔',
-      title: 'Priority Support',
-      description: 'Get faster responses from our team',
+      icon: '🧘',
+      title: 'Advanced Practices',
+      description: 'Manifestation, unlimited custom habits, and all chants',
     ),
   ];
 }

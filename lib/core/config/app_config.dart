@@ -1,13 +1,17 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 
 class AppConfig {
-  static const String appName = 'Antar Marg';
+  static const String appName = 'Antar मार्ग';
+  /// Display name for UI (logo text): Antar मार्ग
+  static const String appDisplayName = 'Antar मार्ग';
   static const String appTagline = 'The Inner Path';
+  /// Keep in sync with `version` in pubspec.yaml (user-facing part before +).
   static const String appVersion = '1.0.0';
 
-  // GPT API Configuration (loaded from .env)
-  static const String gptApiBaseUrl = 'https://api.openai.com/v1';
-  static String get gptApiKey => dotenv.env['GPT_API_KEY'] ?? '';
+  /// Splash / branding assets (optional)
+  static const String splashGifPath = 'assets/animations/splash.gif';
+  static const String appLogoPath = 'assets/images/app_logo.png';
 
   // Coin Rewards
   static const int readingCompletionCoins = 20; // Base coins per chapter
@@ -28,4 +32,25 @@ class AppConfig {
     'epic_min': 500,
     'epic_max': 2000,
   };
+
+  /// When true, every user is treated as Pro (all premium gates unlock).
+  /// Ignored in release builds even if `.env` sets `PREMIUM_GRANT_ALL=true`.
+  /// Debug/profile only: set `PREMIUM_GRANT_ALL=true` for temporary beta override.
+  static bool get premiumGrantAll {
+    if (kReleaseMode) return false;
+    if (!dotenv.isInitialized) return false;
+    final v = dotenv.env['PREMIUM_GRANT_ALL']?.trim().toLowerCase();
+    return v == 'true' || v == '1' || v == 'yes';
+  }
+
+  /// Show the gradient Pro label on Pro-only UI (e.g. Ashram section titles) even when the user has access.
+  static bool showProMarkForPremiumFeature(bool userHasPremiumAccess) =>
+      !userHasPremiumAccess || premiumGrantAll;
+
+  /// Aangan temple bell: full HTTPS URL (e.g. Supabase Storage public URL). Empty = silent (visual only).
+  /// Other app audio should use Supabase URLs; only [SoundManager] background loop ships in the bundle.
+  static String get aanganBellAudioUrl {
+    if (!dotenv.isInitialized) return '';
+    return (dotenv.env['AANGAN_BELL_AUDIO_URL'] ?? '').trim();
+  }
 }

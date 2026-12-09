@@ -1,7 +1,13 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     
+    <!-- Location for day/night sky (Aangan) -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
     <!-- Permissions for image picker -->
     <uses-permission android:name="android.permission.CAMERA"/>
+    <!-- For scheduled local notifications (daily "tasks ready") -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>
     
@@ -13,7 +19,7 @@
     <application
         android:label="Antar Marg"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/launcher_icon">
         <activity
             android:name="com.example.antar_marg.MainActivity"
             android:exported="true"
@@ -65,6 +71,11 @@
         </intent>
         <intent>
             <action android:name="android.intent.action.GET_CONTENT"/>
+        </intent>
+        <!-- url_launcher: open https in external browser (Terms / Privacy links) -->
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" />
         </intent>
     </queries>
 </manifest>

@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../../shared/widgets/app_network_image.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../../../../core/theme/app_colors.dart';
+import '../../../../core/l10n/localized.dart';
+import '../../../../shared/widgets/antarmarg_placeholder.dart';
 import '../../data/models/granthalaya_models.dart';
 import '../providers/book_providers.dart';
 import 'sacred_text_reader_screen.dart';
@@ -115,9 +118,18 @@ class _AllSacredTextsScreenState extends ConsumerState<AllSacredTextsScreen> {
 
     return Scaffold(
       backgroundColor: AppColors.charcoalDark,
-      body: CustomScrollView(
-        controller: _scrollController,
-        slivers: [
+      body: RefreshIndicator(
+        onRefresh: () async {
+          ref.invalidate(sacredTextsProvider);
+          ref.invalidate(featuredSacredTextsProvider);
+        },
+        color: AppColors.matteGold,
+        child: CustomScrollView(
+          controller: _scrollController,
+          physics: const AlwaysScrollableScrollPhysics(
+            parent: ClampingScrollPhysics(),
+          ),
+          slivers: [
           _buildAppBar(),
           SliverToBoxAdapter(child: _buildSearchBar()),
           SliverToBoxAdapter(child: _buildFilterChips(types, deities)),
@@ -133,9 +145,11 @@ class _AllSacredTextsScreenState extends ConsumerState<AllSacredTextsScreen> {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(Icons.menu_book,
-                        size: 56,
-                        color: AppColors.matteGold.withOpacity(0.3)),
+                    SizedBox(
+                      width: 160,
+                      height: 160,
+                      child: const AntarmargPlaceholder(compact: true),
+                    ),
                     const SizedBox(height: 16),
                     Text(
                       'No texts match your filters',
@@ -175,6 +189,7 @@ class _AllSacredTextsScreenState extends ConsumerState<AllSacredTextsScreen> {
           ],
           const SliverToBoxAdapter(child: SizedBox(height: 40)),
         ],
+        ),
       ),
     );
   }
@@ -470,6 +485,8 @@ class _AllSacredTextsScreenState extends ConsumerState<AllSacredTextsScreen> {
     final deityColors = _getDeityGradient(text.deitySlug);
     final typeColors = _getTypeGradient(text.type);
     final deityName = _capitalize(text.deitySlug ?? '');
+    final coverUrl = text.coverImageUrl;
+    final hasCoverImage = coverUrl != null && coverUrl.isNotEmpty;
 
     return Material(
       color: Colors.transparent,
@@ -500,8 +517,16 @@ class _AllSacredTextsScreenState extends ConsumerState<AllSacredTextsScreen> {
             child: Stack(
               fit: StackFit.expand,
               children: [
-                // Deity gradient background
-                _buildDeityGradientCover(deityName, deityColors),
+                // Cover image or deity gradient background (cached for fast tab switching)
+                if (hasCoverImage)
+                  AppNetworkImage(
+                    imageUrl: coverUrl,
+                    fit: BoxFit.cover,
+                    cacheFailure: true,
+                    fallback: _buildDeityGradientCover(deityName, deityColors),
+                  )
+                else
+                  _buildDeityGradientCover(deityName, deityColors),
                 // Bottom gradient for readability
                 Container(
                   decoration: BoxDecoration(
@@ -548,7 +573,7 @@ class _AllSacredTextsScreenState extends ConsumerState<AllSacredTextsScreen> {
                       ),
                       const SizedBox(height: 6),
                       Text(
-                        text.title,
+                        localized(ref, en: text.title, hi: text.titleHindi),
                         style: GoogleFonts.crimsonPro(
                           fontSize: 15,
                           fontWeight: FontWeight.bold,
@@ -558,18 +583,6 @@ class _AllSacredTextsScreenState extends ConsumerState<AllSacredTextsScreen> {
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                       ),
-                      if (text.titleHindi != null) ...[
-                        const SizedBox(height: 2),
-                        Text(
-                          text.titleHindi!,
-                          style: GoogleFonts.inter(
-                            fontSize: 11,
-                            color: AppColors.matteGold.withOpacity(0.6),
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ],
                       const SizedBox(height: 6),
                       Row(
                         children: [
@@ -611,8 +624,9 @@ class _AllSacredTextsScreenState extends ConsumerState<AllSacredTextsScreen> {
     );
   }
 
-  /// Deity gradient background with Om watermark and deity name
+  /// Deity gradient background with Om watermark and deity name. Shows "Antar मार्ग" when empty.
   Widget _buildDeityGradientCover(String deityName, List<Color> colors) {
+    final displayName = deityName.isEmpty ? 'Antar मार्ग' : deityName;
     return Container(
       decoration: BoxDecoration(
         gradient: LinearGradient(
@@ -669,7 +683,7 @@ class _AllSacredTextsScreenState extends ConsumerState<AllSacredTextsScreen> {
                   ],
                 ).createShader(bounds),
                 child: Text(
-                  deityName,
+                  displayName,
                   style: GoogleFonts.crimsonPro(
                     fontSize: 30,
                     fontWeight: FontWeight.w900,
