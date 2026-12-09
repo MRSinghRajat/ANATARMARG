@@ -16,7 +16,7 @@ VERSE_COUNTS = {
     16: 24, 17: 28, 18: 78
 }
 
-API_BASE = "https://vedicscriptures.github.io/slok"
+API_BASE = "https://vedicscriptures.github.io/bhagavad-gita"
 
 def strip_verse_prefix(text):
     """Remove verse number prefix like ।।1.1।। or 1.1 from text."""
@@ -30,7 +30,7 @@ def strip_verse_prefix(text):
 
 async def fetch_verse(session, chapter, verse, semaphore):
     """Fetch a single verse from the API with concurrency limit."""
-    url = f"{API_BASE}/{chapter}/{verse}"
+    url = f"{API_BASE}/{chapter}/{verse}/"
     async with semaphore:
         try:
             async with session.get(url, headers={'User-Agent': 'Mozilla/5.0'}) as response:
